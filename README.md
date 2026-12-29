@@ -39,6 +39,7 @@ Every DLL published in this repository was built from the source code included r
 - **[src/](src/)** — complete C/C++/header/VPC/shader/Squirrel source files for all 20 DLLs and their static libraries (9,174 source files, zero build artifacts).
 - **[patches/better_portal_2.patch](patches/better_portal_2.patch)** — exact unified `git diff` of all **82 modified source files** (`+798 / -474` lines) on top of upstream [`3kh0/portal-2`](https://github.com/3kh0/portal-2) (`cbd804e`).
 - **[BUILD.md](BUILD.md)** — full MSVC `v145` build instructions and notes on every modern Steam ABI bridge.
+- **[AGENTS.md](AGENTS.md)** & **[SKILL.md](SKILL.md)** — AI agent instructions and operational runbook covering build pitfalls, Steam ABI invariants, minidump PDB debugging, and release verification.
 
 ---
 
