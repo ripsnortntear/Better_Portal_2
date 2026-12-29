@@ -32,6 +32,16 @@ See [CHANGELOG.md](CHANGELOG.md) for the complete module-by-module list of chang
 
 ---
 
+## Source Code & Auditability
+
+Every DLL published in this repository was built from the source code included right here so anyone can inspect what is inside:
+
+- **[src/](src/)** — complete C/C++/header/VPC/shader/Squirrel source files for all 20 DLLs and their static libraries (9,174 source files, zero build artifacts).
+- **[patches/better_portal_2.patch](patches/better_portal_2.patch)** — exact unified `git diff` of all **82 modified source files** (`+798 / -474` lines) on top of upstream [`3kh0/portal-2`](https://github.com/3kh0/portal-2) (`cbd804e`).
+- **[BUILD.md](BUILD.md)** — full MSVC `v145` build instructions and notes on every modern Steam ABI bridge.
+
+---
+
 ## Included Modules (20 DLLs)
 
 All 20 DLLs must be installed **together** as a cohesive set (do not mix individual rendering/VGUI DLLs with Steam's originals):
@@ -100,4 +110,4 @@ You can also use Steam's **Properties → Installed Files → Verify integrity o
 
 ## Credits & Legal
 
-- Portal 2 and the Source Engine are © Valve Corporation. This repository distributes compiled community-patched DLLs and install scripts only; you must own Portal 2 on Steam.
+- Portal 2 and the Source Engine are © Valve Corporation. This repository distributes community-patched DLLs, their corresponding source files (`src/`), the unified patch (`patches/better_portal_2.patch`), and install scripts; you must own Portal 2 on Steam.

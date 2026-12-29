@@ -1,0 +1,2977 @@
+diff --git a/blobulator/implicit/userfunctions.cpp b/blobulator/implicit/userfunctions.cpp
+index 9de6c02..23b3c45 100644
+--- a/blobulator/implicit/userfunctions.cpp
++++ b/blobulator/implicit/userfunctions.cpp
+@@ -273,9 +273,9 @@ void DOFASTCALL calcCornerNormalHiFreqColor(const cube_index_t ix, const cube_in
+ 			//Note that I should also difvide the vector (diff_x, diff_y, diff_z) by it's length
+ 			//to get a unit vector, but this doesn't seem to make the result look any better
+ 
+-			max_dx = MAX(abs(diff_x*f), max_dx);
+-			max_dy = MAX(abs(diff_y*f), max_dy);
+-			max_dz = MAX(abs(diff_z*f), max_dz);
++			max_dx = MAX(fabsf(diff_x*f), max_dx);
++			max_dy = MAX(fabsf(diff_y*f), max_dy);
++			max_dz = MAX(fabsf(diff_z*f), max_dz);
+ 
+ 			nx += diff_x * f;
+ 			ny += diff_y * f;
+diff --git a/bonesetup/bone_constraint.cpp b/bonesetup/bone_constraint.cpp
+index 70749ac..442f4e0 100644
+--- a/bonesetup/bone_constraint.cpp
++++ b/bonesetup/bone_constraint.cpp
+@@ -143,8 +143,8 @@ void ComputeTwistBones(
+ 	{
+ 		CrossProduct( vUpProject, vUpRotateProject, vTmp0 );
+ 		VectorNormalize( vTmp0 );
+-		const float flDot = DotProduct( vUpProject, vUpRotateProject );
+-		const float flAngle = DotProduct( vTmp0, vRotatedTranslation ) < 0.0f ? -acos( flDot ) : acos( flDot );
++		const float flDot = clamp( DotProduct( vUpProject, vUpRotateProject ), -1.0f, 1.0f );
++		const float flAngle = DotProduct( vTmp0, vRotatedTranslation ) < 0.0f ? -acosf( flDot ) : acosf( flDot );
+ 
+ 		AxisAngleQuaternion( vLocalTranslation, RAD2DEG( flAngle ), qTmp0 );
+ 
+diff --git a/bonesetup/bone_ik.cpp b/bonesetup/bone_ik.cpp
+index 946a2e0..b6e762c 100644
+--- a/bonesetup/bone_ik.cpp
++++ b/bonesetup/bone_ik.cpp
+@@ -270,9 +270,9 @@ bool Studio_SolveIK( int iThigh, int iKnee, int iFoot, Vector &targetFoot, Vecto
+ 	float l1 = (worldKnee-worldThigh).Length();
+ 	float l2 = (worldFoot-worldKnee).Length();
+ 
+-	// exaggerate knee targets for legs that are nearly straight
+-	// FIXME: should be configurable, and the ikKnee should be from the original animation, not modifed
+-	float d = (targetFoot-worldThigh).Length() - MIN( l1, l2 );
++	// Compute ikFoot length once and reuse across target exaggeration and min/max clamping.
++	float flIkFootLen = ikFoot.Length();
++	float d = flIkFootLen - MIN( l1, l2 );
+ 	d = MAX( l1 + l2, d );
+ 	// FIXME: too short knee directions cause trouble
+ 	d = d * 100;
+@@ -284,17 +284,18 @@ bool Studio_SolveIK( int iThigh, int iKnee, int iFoot, Vector &targetFoot, Vecto
+ 	int color[3] = { 0, 255, 0 };
+ 
+ 	// too far away? (0.9998 is about 1 degree)
+-	if (ikFoot.Length() > (l1 + l2) * KNEEMAX_EPSILON)
++	const float flMaxDist = (l1 + l2) * KNEEMAX_EPSILON;
++	if ( flIkFootLen > flMaxDist )
+ 	{
+-		VectorNormalize( ikFoot );
+-		VectorScale( ikFoot, (l1 + l2) * KNEEMAX_EPSILON, ikFoot );
++		VectorScale( ikFoot, flMaxDist / flIkFootLen, ikFoot );
++		flIkFootLen = flMaxDist;
+ 		color[0] = 255; color[1] = 0; color[2] = 0;
+ 	}
+ 
+ 	// too close?
+ 	// limit distance to about an 80 degree knee bend
+ 	float minDist = MAX( fabs(l1 - l2) * 1.15, MIN( l1, l2 ) * 0.15 );
+-	if (ikFoot.Length() < minDist)
++	if ( flIkFootLen < minDist )
+ 	{
+ 		// too close to get an accurate vector, just use original vector
+ 		ikFoot = (worldFoot - worldThigh);
+diff --git a/bonesetup/bone_setup.cpp b/bonesetup/bone_setup.cpp
+index 8a5f6fc..c90a28a 100644
+--- a/bonesetup/bone_setup.cpp
++++ b/bonesetup/bone_setup.cpp
+@@ -1297,13 +1297,29 @@ void DoAimAtBone(
+ 	VectorSubtract( aimAtWorldPosition, aimWorldPosition, aimVector );
+ 	VectorNormalizeFast( aimVector );
+ 
++	const float flAimDot = clamp( DotProduct( userAimVector, aimVector ), -1.0f, 1.0f );
+ 	Vector axis;
+-	CrossProduct( userAimVector, aimVector, axis );
+-	VectorNormalizeFast( axis );
+-	Assert( 1.0f - fabs( DotProduct( userAimVector, aimVector ) ) > FLT_EPSILON );
+-	float angle( acosf( DotProduct( userAimVector, aimVector ) ) );
++	float angle = 0.0f;
+ 	Quaternion aimRotation;
+-	AxisAngleQuaternion( axis, RAD2DEG( angle ), aimRotation );
++	if ( 1.0f - fabsf( flAimDot ) > FLT_EPSILON )
++	{
++		CrossProduct( userAimVector, aimVector, axis );
++		VectorNormalizeFast( axis );
++		angle = acosf( flAimDot );
++		AxisAngleQuaternion( axis, RAD2DEG( angle ), aimRotation );
++	}
++	else if ( flAimDot > 0.0f )
++	{
++		aimRotation.Init( 0.0f, 0.0f, 0.0f, 1.0f );
++	}
++	else
++	{
++		// Opposite vectors: rotate 180 degrees around any orthogonal axis.
++		Vector ortho = ( fabsf( userAimVector.x ) < 0.9f ) ? Vector( 1.0f, 0.0f, 0.0f ) : Vector( 0.0f, 1.0f, 0.0f );
++		CrossProduct( userAimVector, ortho, axis );
++		VectorNormalize( axis );
++		AxisAngleQuaternion( axis, 180.0f, aimRotation );
++	}
+ 
+ 	if ( ( 1.0f - fabs( DotProduct( userUpVector, userAimVector ) ) ) > FLT_EPSILON )
+ 	{
+diff --git a/common/imageutils.cpp b/common/imageutils.cpp
+index 9cdee9b..a1f2696 100644
+--- a/common/imageutils.cpp
++++ b/common/imageutils.cpp
+@@ -54,8 +54,21 @@
+ #undef JPEGLIB_USE_STDIO
+ 
+ 
+-#include "../thirdparty/libpng-1.5.2/png.h"
+-#include "../thirdparty/libpng-1.5.2/pngstruct.h"
++#include "libpng/png.h"
++
++#if defined(_MSC_VER) && _MSC_VER >= 1900
++// Prebuilt VC2010 jpeglib.lib / libpng.lib reference __iob_func for stderr/stdout.
++extern "C" FILE * __cdecl __iob_func( void )
++{
++	// VC2010 x86 sizeof(FILE) == 32; pad each slot so prebuilt libs indexing [1]/[2] land on valid FILEs.
++	struct VC2010FileSlot_t { FILE f; unsigned char pad[32 - sizeof(FILE)]; };
++	static VC2010FileSlot_t s_iob[3];
++	s_iob[0].f = *stdin;
++	s_iob[1].f = *stdout;
++	s_iob[2].f = *stderr;
++	return &s_iob[0].f;
++}
++#endif
+ 
+ #include <setjmp.h>
+ 
+@@ -852,7 +865,7 @@ fail:
+     /* setjmp() must be called in every function that calls a PNG-reading
+      * libpng function */
+ 
+-    if ( setjmp( png_ptr->png_jmpbuf) ) 
++    if ( setjmp( png_jmpbuf( png_ptr ) ) ) 
+ 	{
+         errcode = CE_ERROR_PARSING_SOURCE;
+         goto fail;
+@@ -1957,7 +1970,7 @@ fail:
+     }
+ 
+ 	// We'll use the default setjmp / longjmp error handling.
+-    if ( setjmp( png_ptr->png_jmpbuf ) ) 
++    if ( setjmp( png_jmpbuf( png_ptr ) ) ) 
+ 	{
+ 		// Error "writing".  But since we're writing to a memory bufferm,
+ 		// that just means we must have run out of memory
+diff --git a/dedicated/dedicated.rc b/dedicated/dedicated.rc
+index 33fc105..ab57bdf 100644
+--- a/dedicated/dedicated.rc
++++ b/dedicated/dedicated.rc
+@@ -7,7 +7,7 @@
+ //
+ // Generated from the TEXTINCLUDE 2 resource.
+ //
+-#include "afxres.h"
++#include <winres.h>
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ #undef APSTUDIO_READONLY_SYMBOLS
+@@ -43,7 +43,7 @@ END
+ 
+ 2 TEXTINCLUDE DISCARDABLE 
+ BEGIN
+-    "#include ""afxres.h""\r\n"
++    "#include "<winres.h>"\r\n"
+     "\0"
+ END
+ 
+diff --git a/engine/audio/private/snd_mix.cpp b/engine/audio/private/snd_mix.cpp
+index af4bcf9..5250c40 100644
+--- a/engine/audio/private/snd_mix.cpp
++++ b/engine/audio/private/snd_mix.cpp
+@@ -2546,8 +2546,12 @@ protected:
+ // returns < 0 if a should come before b, > 0 if a should come after, 0 otherwise
+ static int __cdecl ChannelVolComparator ( const void * a, const void * b ) 
+ {
+-	// greater numbers come first.
+-	return static_cast<const CChannelCullList::sChannelVolData *>(b)->m_vol - static_cast<const CChannelCullList::sChannelVolData *>(a)->m_vol;
++	const CChannelCullList::sChannelVolData *pA = static_cast<const CChannelCullList::sChannelVolData *>(a);
++	const CChannelCullList::sChannelVolData *pB = static_cast<const CChannelCullList::sChannelVolData *>(b);
++	// Group by sfx hash first, then sort descending by volume within each group.
++	if ( pA->m_nameHash != pB->m_nameHash )
++		return ( pA->m_nameHash < pB->m_nameHash ) ? -1 : 1;
++	return pB->m_vol - pA->m_vol;
+ }
+ 
+ 
+@@ -2574,48 +2578,35 @@ void CChannelCullList::Initialize( CChannelList &list )
+ 		}
+ 	}
+ 
+-	// set the unused channels to invalid data
+-	for ( int i = m_numChans ; i < MAX_CHANNELS ; ++i )
+-	{
+-		m_channelInfo[i].m_channelNum = -1;
+-		m_channelInfo[i].m_vol = -1;
+-	}
++	if ( m_numChans <= 0 )
++		return;
+ 
+-	// Sort the list.
+-	qsort( m_channelInfo, MAX_CHANNELS, sizeof(sChannelVolData), ChannelVolComparator );
++	// Sort only the active channels by (m_nameHash, descending m_vol), then cull in a single O(N) pass.
++	qsort( m_channelInfo, m_numChans, sizeof(sChannelVolData), ChannelVolComparator );
+ 
+-	// Then, determine if the given sound is less than the nth loudest of its hash. If so, mark its flag
+-	// for removal.
+-	// TODO: use an actual algorithm rather than this bogus quadratic technique.
+-	// (I'm using it for now because we don't have convenient/fast hash table 
+-	// classes, which would be the linear-time way to deal with this).
+ 	const int cutoff = snd_cull_duplicates.GetInt();
+-	for ( int i = 0 ; i < m_numChans ; ++i ) // i is index in original channel list
++	unsigned int prevHash = 0;
++	int howManyLouder = 0;
++	bool bHavePrev = false;
++	for ( int j = 0; j < m_numChans; ++j )
+ 	{
+-		channel_t *ch = list.GetChannel(i);
+-		// for each sound, determine where it ranks in loudness
+-		int howManyLouder = 0;
+-		for ( int j = 0 ;
+-			 m_channelInfo[j].m_channelNum != i && m_channelInfo[j].m_vol >= 0 && j < MAX_CHANNELS ;
+-			 ++j )
++		const sChannelVolData &info = m_channelInfo[j];
++		if ( info.m_vol < 0 )
+ 		{
+-			// j steps through the sorted list until we find ourselves:
+-			if (m_channelInfo[j].m_nameHash == (unsigned int)(ch->sfx))
+-			{
+-				// that's another channel playing this sound but louder than me
+-				++howManyLouder;
+-			}
++			m_bShouldCull[info.m_channelNum] = false;
++			continue;
+ 		}
+-		if (howManyLouder >= cutoff)
++		if ( bHavePrev && info.m_nameHash == prevHash )
+ 		{
+-			// this sound should be culled
+-			m_bShouldCull[i] = true;
++			++howManyLouder;
+ 		}
+ 		else
+-		{	
+-			// this sound should not be culled
+-			m_bShouldCull[i] = false;
++		{
++			prevHash = info.m_nameHash;
++			howManyLouder = 0;
++			bHavePrev = true;
+ 		}
++		m_bShouldCull[info.m_channelNum] = ( howManyLouder >= cutoff );
+ 	}
+ }
+ 
+diff --git a/engine/gl_rsurf.cpp b/engine/gl_rsurf.cpp
+index 0063552..cbc0dde 100644
+--- a/engine/gl_rsurf.cpp
++++ b/engine/gl_rsurf.cpp
+@@ -1934,7 +1934,7 @@ static void Shader_WorldShadowDepthFill( IMatRenderContext *pRenderContext, CWor
+ 	int nIndexCount = 0;
+ 
+ 	int g;
+-	CUtlVector<const surfacesortgroup_t *> alphatestedGroups;
++	CUtlVectorFixedGrowable<const surfacesortgroup_t *, 64> alphatestedGroups;
+ 
+ 	const CMSurfaceSortList &sortList = pRenderList->m_SortList;
+ 	for ( g = 0; g < MAX_MAT_SORT_GROUPS; ++g )
+diff --git a/engine/net_ws.cpp b/engine/net_ws.cpp
+index 1e3e240..a915639 100644
+--- a/engine/net_ws.cpp
++++ b/engine/net_ws.cpp
+@@ -388,7 +388,7 @@ void NET_CloseSocket( int hSocket, int sock = -1)
+ 			ConMsg ("WARNING! NET_CloseSocket: %s\n", NET_ErrorString(net_error));
+ 		}	
+ 
+-		// if hSocket mapped to hTCP, clear hTCP
++		// Clear matching hTCP or hUDP handle so closed sockets are not reused.
+ 		if ( sock >= 0 )
+ 		{
+ 			if ( net_sockets[sock].hTCP == hSocket )
+@@ -396,6 +396,10 @@ void NET_CloseSocket( int hSocket, int sock = -1)
+ 				net_sockets[sock].hTCP = 0;
+ 				net_sockets[sock].bListening = false;
+ 			}
++			if ( net_sockets[sock].hUDP == hSocket )
++			{
++				net_sockets[sock].hUDP = 0;
++			}
+ 		}
+ 	}
+ 
+diff --git a/engine/networkstringtable.cpp b/engine/networkstringtable.cpp
+index 57ac265..5688b6f 100644
+--- a/engine/networkstringtable.cpp
++++ b/engine/networkstringtable.cpp
+@@ -859,7 +859,8 @@ void CNetworkStringTable::SetMirrorTable(INetworkStringTable *table)
+ 
+ void CNetworkStringTable::RestoreTick(int tick)
+ {
+-	// TODO optimize this, most of the time the tables doens't really change
++	if ( m_nLastChangedTick <= tick )
++		return;
+ 
+ 	m_nLastChangedTick = 0;
+ 
+diff --git a/engine/r_areaportal.cpp b/engine/r_areaportal.cpp
+index 8764270..18c4b95 100644
+--- a/engine/r_areaportal.cpp
++++ b/engine/r_areaportal.cpp
+@@ -552,7 +552,7 @@ void R_SetupAreaBits( int iForceViewLeaf /* = -1 */, const VisOverrideData_t* pV
+ 				// don't attempt to optimize the area rect/frustum
+ 				Vector vViewOriginToPortalOrigin = CurrentViewOrigin() - pVisData->m_vPortalOrigin;
+ 				if ( fabsf( vViewOriginToPortalOrigin.Dot( pVisData->m_vPortalForward ) ) > flDistToPortalTolerance ||
+-					 vViewOriginToPortalOrigin.Length() > pVisData->m_flPortalRadius )
++					 vViewOriginToPortalOrigin.LengthSqr() > ( pVisData->m_flPortalRadius * pVisData->m_flPortalRadius ) )
+ 				{
+ 					// invert the rectangle and then grow it to fit the portal
+ 					rect.left = rect.bottom = 1;
+diff --git a/engine/staticpropmgr.cpp b/engine/staticpropmgr.cpp
+index e8bafc5..9bab443 100644
+--- a/engine/staticpropmgr.cpp
++++ b/engine/staticpropmgr.cpp
+@@ -328,7 +328,8 @@ private:
+ 	CBaseHandle				m_EntHandle;	// FIXME: Do I need client + server handles?
+ 
+ 	ClientRenderHandle_t	m_RenderHandle;
+-	unsigned short			m_nReserved;
++	unsigned char			m_nReserved;
++	signed char				m_nHasMaterialProxy;
+ 
+ 	IClientAlphaProperty*	m_pClientAlphaProperty;
+ 
+@@ -497,6 +498,7 @@ bool CStaticProp::Init( int index, StaticPropLump_t &lump, model_t *pModel )
+ 	VectorCopy( lump.m_Origin, m_Origin );
+ 	VectorCopy( lump.m_Angles, m_Angles );
+ 	m_pModel = pModel;
++	m_nHasMaterialProxy = -1;
+ 	m_FirstLeaf = lump.m_FirstLeaf;
+ 	m_LeafCount = lump.m_LeafCount;
+ 	m_nSolidType = lump.m_Solid;
+@@ -724,10 +726,15 @@ const model_t* CStaticProp::GetModel( ) const
+ //----------------------------------------------------------------------------
+ IClientModelRenderable* CStaticProp::GetClientModelRenderable()
+ {
+-	// FIXME: Can I cache off ModelHasMaterialProxy?
+-	// Don't bother using fast path if proxies are happening
++	// Cache ModelHasMaterialProxy() once per static prop since m_pModel is immutable.
+ #ifndef DEDICATED
+-	if ( !m_pModel || modelinfoclient->ModelHasMaterialProxy( m_pModel ) )
++	if ( !m_pModel )
++		return NULL;
++	if ( m_nHasMaterialProxy < 0 )
++	{
++		m_nHasMaterialProxy = modelinfoclient->ModelHasMaterialProxy( m_pModel ) ? 1 : 0;
++	}
++	if ( m_nHasMaterialProxy )
+ 		return NULL;
+ #endif
+ 
+diff --git a/engine/sys_dll.cpp b/engine/sys_dll.cpp
+index d34c92f..638585c 100644
+--- a/engine/sys_dll.cpp
++++ b/engine/sys_dll.cpp
+@@ -1675,3 +1675,17 @@ ConVar errorcallstacks_length( "errorcallstacks_length", "20", FCVAR_DEVELOPMENT
+ #endif //#if defined( ENABLE_RUNTIME_STACK_TRANSLATION )
+ 
+ 
++
++#if defined(_MSC_VER) && _MSC_VER >= 1900
++// Prebuilt VC2010 jpeglib.lib references __iob_func.
++extern "C" FILE * __cdecl __iob_func( void )
++{
++	// VC2010 x86 sizeof(FILE) == 32; pad each slot so prebuilt libs indexing [1]/[2] land on valid FILEs.
++	struct VC2010FileSlot_t { FILE f; unsigned char pad[32 - sizeof(FILE)]; };
++	static VC2010FileSlot_t s_iob[3];
++	s_iob[0].f = *stdin;
++	s_iob[1].f = *stdout;
++	s_iob[2].f = *stderr;
++	return &s_iob[0].f;
++}
++#endif
+diff --git a/filesystem/basefilesystem.cpp b/filesystem/basefilesystem.cpp
+index e712b08..a7f79a3 100644
+--- a/filesystem/basefilesystem.cpp
++++ b/filesystem/basefilesystem.cpp
+@@ -5461,27 +5461,42 @@ void CBaseFileSystem::FileTimeToString( char *pString, int maxCharsIncludingTerm
+ 		char szTemp[ 256 ];
+ 
+ 		time_t time = fileTime;
+-		V_strncpy( szTemp, ctime( &time ), sizeof( szTemp ) );
++		const char *pszTime = ctime( &time );
++		if ( !pszTime )
++		{
++			if ( maxCharsIncludingTerminator > 0 )
++				pString[0] = '\0';
++			return;
++		}
++		V_strncpy( szTemp, pszTime, sizeof( szTemp ) );
+ 		char *pFinalColon = Q_strrchr( szTemp, ':' );
+ 		if ( pFinalColon )
+ 			*pFinalColon = '\0';
+ 
+ 		// Clip off the day of the week
+-		V_strncpy( pString, szTemp + 4, maxCharsIncludingTerminator );
++		V_strncpy( pString, ( V_strlen( szTemp ) > 4 ) ? ( szTemp + 4 ) : szTemp, maxCharsIncludingTerminator );
+ 	}
+ 	else
+ 	{
+ 		time_t time = fileTime;
+-		V_strncpy( pString, ctime( &time ), maxCharsIncludingTerminator );
++		const char *pszTime = ctime( &time );
++		if ( !pszTime )
++		{
++			if ( maxCharsIncludingTerminator > 0 )
++				pString[0] = '\0';
++			return;
++		}
++		V_strncpy( pString, pszTime, maxCharsIncludingTerminator );
+ 
+ 		// We see a linefeed at the end of these strings...if there is one, gobble it up
+ 		int len = V_strlen( pString );
+-		if ( pString[ len - 1 ] == '\n' )
++		if ( len > 0 && pString[ len - 1 ] == '\n' )
+ 		{
+ 			pString[ len - 1 ] = '\0';
+ 		}
+ 
+-		pString[maxCharsIncludingTerminator-1] = '\0';
++		if ( maxCharsIncludingTerminator > 0 )
++			pString[maxCharsIncludingTerminator-1] = '\0';
+ 	}
+ }
+ 
+diff --git a/filesystem/filesystem_stdio.cpp b/filesystem/filesystem_stdio.cpp
+index 778740f..3f67adb 100644
+--- a/filesystem/filesystem_stdio.cpp
++++ b/filesystem/filesystem_stdio.cpp
+@@ -1244,7 +1244,9 @@ void CStdioFile::FS_setbufsize( unsigned nBytes )
+ 	{
+ 		setvbuf( m_pFile, NULL, _IONBF,  0 );
+ 		// hack to make microsoft stdio not always read one stray byte on odd sized files
++#if _MSC_VER < 1900
+ 		m_pFile->_bufsiz = 1;
++#endif
+ 	}
+ #endif
+ }
+diff --git a/game/client/c_baseentity.cpp b/game/client/c_baseentity.cpp
+index eba9fdc..e8abb88 100644
+--- a/game/client/c_baseentity.cpp
++++ b/game/client/c_baseentity.cpp
+@@ -5190,7 +5190,7 @@ C_BaseEntity *C_BaseEntity::Instance( int iEnt )
+ 
+ #ifdef WIN32
+ #pragma warning( push )
+-#include <typeinfo.h>
++#include <typeinfo>
+ #pragma warning( pop )
+ #endif
+ 
+diff --git a/game/client/in_main.cpp b/game/client/in_main.cpp
+index 308918a..7fb8c8a 100644
+--- a/game/client/in_main.cpp
++++ b/game/client/in_main.cpp
+@@ -620,8 +620,8 @@ void IN_XboxStub( const CCommand &args ) { /*do nothing*/ }
+ 	void IN_SlowTimeUp( const CCommand &args ) { KeyUp( &in_slowtoggle, args[1] ); }
+ 	void IN_SlowTimeDown( const CCommand &args ) { KeyDown( &in_slowtoggle, args[1] ); }
+ 
+-	static ConCommand startslowtime( "+slowtime", IN_SlowTimeDown );
+-	static ConCommand endslowtime( "-slowtime", IN_SlowTimeUp );
++	static ConCommand startslowtime( "+slowtime", IN_SlowTimeDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++	static ConCommand endslowtime( "-slowtime", IN_SlowTimeUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ #endif // USE_SLOWTIME
+ 
+@@ -662,22 +662,22 @@ void IN_RemoteViewDown( const CCommand &args )
+ 	KeyDown( &in_remote_view_toggle, args[1] ); 
+ }
+ 
+-static ConCommand startremoteview( "+remote_view", IN_RemoteViewDown );
+-static ConCommand endremoteview( "-remote_view", IN_RemoteViewUp );
++static ConCommand startremoteview( "+remote_view", IN_RemoteViewDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endremoteview( "-remote_view", IN_RemoteViewUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ extern bool g_bShowGhostedPortals;
+ void IN_ShowPortalsUp( const CCommand &args ) { g_bShowGhostedPortals = false; }
+ void IN_ShowPortalsDown( const CCommand &args ) { g_bShowGhostedPortals = true; }
+-static ConCommand showportals( "+showportals", IN_ShowPortalsDown );
+-static ConCommand hideportals( "-showportals", IN_ShowPortalsUp );
++static ConCommand showportals( "+showportals", IN_ShowPortalsDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand hideportals( "-showportals", IN_ShowPortalsUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ kbutton_t	in_coop_ping;
+ 
+ void IN_CoopPingUp( const CCommand &args) { KeyUp( &in_coop_ping, args[1] ); }
+ void IN_CoopPingDown( const CCommand &args) { KeyDown( &in_coop_ping, args[1] ); }
+ 
+-static ConCommand presscoopping( "+coop_ping", IN_CoopPingDown );
+-static ConCommand unpresscoopping( "-coop_ping", IN_CoopPingUp );
++static ConCommand presscoopping( "+coop_ping", IN_CoopPingDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand unpresscoopping( "-coop_ping", IN_CoopPingUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ kbutton_t in_swap_ss_input;
+ 
+@@ -715,7 +715,7 @@ void IN_SwapSSInput( const CCommand &args )
+ #endif
+ }
+ 
+-static ConCommand pressSwapSSInput( "swap_ss_input", IN_SwapSSInput );
++static ConCommand pressSwapSSInput( "swap_ss_input", IN_SwapSSInput , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ #endif // PORTAL2
+ 
+@@ -1853,104 +1853,104 @@ void CInput::AddIKGroundContactInfo( int entindex, float minheight, float maxhei
+ #endif
+ 
+ 
+-static ConCommand startcommandermousemove("+commandermousemove", IN_CommanderMouseMoveDown);
+-static ConCommand endcommandermousemove("-commandermousemove", IN_CommanderMouseMoveUp);
+-static ConCommand startmoveup("+moveup",IN_UpDown);
+-static ConCommand endmoveup("-moveup",IN_UpUp);
+-static ConCommand startmovedown("+movedown",IN_DownDown);
+-static ConCommand endmovedown("-movedown",IN_DownUp);
+-static ConCommand startleft("+left",IN_LeftDown);
+-static ConCommand endleft("-left",IN_LeftUp);
+-static ConCommand startright("+right",IN_RightDown);
+-static ConCommand endright("-right",IN_RightUp);
+-static ConCommand startforward("+forward",IN_ForwardDown);
+-static ConCommand endforward("-forward",IN_ForwardUp);
+-static ConCommand startback("+back",IN_BackDown);
+-static ConCommand endback("-back",IN_BackUp);
+-static ConCommand startlookup("+lookup", IN_LookupDown);
+-static ConCommand endlookup("-lookup", IN_LookupUp);
+-static ConCommand startlookdown("+lookdown", IN_LookdownDown);
+-static ConCommand lookdown("-lookdown", IN_LookdownUp);
+-static ConCommand startstrafe("+strafe", IN_StrafeDown);
+-static ConCommand endstrafe("-strafe", IN_StrafeUp);
+-static ConCommand startmoveleft("+moveleft", IN_MoveleftDown);
+-static ConCommand endmoveleft("-moveleft", IN_MoveleftUp);
+-static ConCommand startmoveright("+moveright", IN_MoverightDown);
+-static ConCommand endmoveright("-moveright", IN_MoverightUp);
+-static ConCommand startspeed("+speed", IN_SpeedDown);
+-static ConCommand endspeed("-speed", IN_SpeedUp);
+-static ConCommand startwalk("+walk", IN_WalkDown);
+-static ConCommand endwalk("-walk", IN_WalkUp);
+-static ConCommand startattack("+attack", IN_AttackDown);
+-static ConCommand endattack("-attack", IN_AttackUp);
+-static ConCommand startattack2("+attack2", IN_Attack2Down);
+-static ConCommand endattack2("-attack2", IN_Attack2Up);
+-static ConCommand startuse("+use", IN_UseDown);
+-static ConCommand enduse("-use", IN_UseUp);
+-static ConCommand startjump("+jump", IN_JumpDown);
+-static ConCommand endjump("-jump", IN_JumpUp);
+-static ConCommand impulse("impulse", IN_Impulse);
+-static ConCommand startklook("+klook", IN_KLookDown);
+-static ConCommand endklook("-klook", IN_KLookUp);
+-static ConCommand startjlook("+jlook", IN_JLookDown);
+-static ConCommand endjlook("-jlook", IN_JLookUp);
+-static ConCommand startduck("+duck", IN_DuckDown);
+-static ConCommand endduck("-duck", IN_DuckUp);
+-static ConCommand startreload("+reload", IN_ReloadDown);
+-static ConCommand endreload("-reload", IN_ReloadUp);
+-static ConCommand startalt1("+alt1", IN_Alt1Down);
+-static ConCommand endalt1("-alt1", IN_Alt1Up);
+-static ConCommand startalt2("+alt2", IN_Alt2Down);
+-static ConCommand endalt2("-alt2", IN_Alt2Up);
+-static ConCommand startscore("+score", IN_ScoreDown);
+-static ConCommand endscore("-score", IN_ScoreUp);
+-static ConCommand startshowscores("+showscores", IN_ScoreDown);
+-static ConCommand endshowscores("-showscores", IN_ScoreUp);
+-static ConCommand startgraph("+graph", IN_GraphDown);
+-static ConCommand endgraph("-graph", IN_GraphUp);
+-static ConCommand startbreak("+break",IN_BreakDown);
+-static ConCommand endbreak("-break",IN_BreakUp);
+-static ConCommand force_centerview("force_centerview", IN_CenterView_f);
++static ConCommand startcommandermousemove("+commandermousemove", IN_CommanderMouseMoveDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endcommandermousemove("-commandermousemove", IN_CommanderMouseMoveUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startmoveup("+moveup",IN_UpDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endmoveup("-moveup",IN_UpUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startmovedown("+movedown",IN_DownDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endmovedown("-movedown",IN_DownUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startleft("+left",IN_LeftDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endleft("-left",IN_LeftUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startright("+right",IN_RightDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endright("-right",IN_RightUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startforward("+forward",IN_ForwardDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endforward("-forward",IN_ForwardUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startback("+back",IN_BackDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endback("-back",IN_BackUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startlookup("+lookup", IN_LookupDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endlookup("-lookup", IN_LookupUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startlookdown("+lookdown", IN_LookdownDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand lookdown("-lookdown", IN_LookdownUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startstrafe("+strafe", IN_StrafeDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endstrafe("-strafe", IN_StrafeUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startmoveleft("+moveleft", IN_MoveleftDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endmoveleft("-moveleft", IN_MoveleftUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startmoveright("+moveright", IN_MoverightDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endmoveright("-moveright", IN_MoverightUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startspeed("+speed", IN_SpeedDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endspeed("-speed", IN_SpeedUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startwalk("+walk", IN_WalkDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endwalk("-walk", IN_WalkUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startattack("+attack", IN_AttackDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endattack("-attack", IN_AttackUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startattack2("+attack2", IN_Attack2Down, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endattack2("-attack2", IN_Attack2Up, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startuse("+use", IN_UseDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand enduse("-use", IN_UseUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startjump("+jump", IN_JumpDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endjump("-jump", IN_JumpUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand impulse("impulse", IN_Impulse, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startklook("+klook", IN_KLookDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endklook("-klook", IN_KLookUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startjlook("+jlook", IN_JLookDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endjlook("-jlook", IN_JLookUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startduck("+duck", IN_DuckDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endduck("-duck", IN_DuckUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startreload("+reload", IN_ReloadDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endreload("-reload", IN_ReloadUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startalt1("+alt1", IN_Alt1Down, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endalt1("-alt1", IN_Alt1Up, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startalt2("+alt2", IN_Alt2Down, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endalt2("-alt2", IN_Alt2Up, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startscore("+score", IN_ScoreDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endscore("-score", IN_ScoreUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startshowscores("+showscores", IN_ScoreDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endshowscores("-showscores", IN_ScoreUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startgraph("+graph", IN_GraphDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endgraph("-graph", IN_GraphUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startbreak("+break",IN_BreakDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endbreak("-break",IN_BreakUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand force_centerview("force_centerview", IN_CenterView_f, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ static ConCommand joyadvancedupdate("joyadvancedupdate", IN_Joystick_Advanced_f, "", FCVAR_CLIENTCMD_CAN_EXECUTE);
+-static ConCommand startzoom("+zoom", IN_ZoomDown);
+-static ConCommand endzoom("-zoom", IN_ZoomUp);
+-static ConCommand startzoomin("+zoom_in", IN_ZoomInDown);
+-static ConCommand endzoomin("-zoom_in", IN_ZoomInUp);
+-static ConCommand startzoomout("+zoom_out", IN_ZoomOutDown);
+-static ConCommand endzoomout("-zoom_out", IN_ZoomOutUp);
+-static ConCommand endgrenade1( "-grenade1", IN_Grenade1Up );
+-static ConCommand startgrenade1( "+grenade1", IN_Grenade1Down );
+-static ConCommand endgrenade2( "-grenade2", IN_Grenade2Up );
+-static ConCommand startgrenade2( "+grenade2", IN_Grenade2Down );
+-static ConCommand startlookspin("+lookspin", IN_LookSpinDown);
+-static ConCommand endlookspin("-lookspin", IN_LookSpinUp);
++static ConCommand startzoom("+zoom", IN_ZoomDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endzoom("-zoom", IN_ZoomUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startzoomin("+zoom_in", IN_ZoomInDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endzoomin("-zoom_in", IN_ZoomInUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startzoomout("+zoom_out", IN_ZoomOutDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endzoomout("-zoom_out", IN_ZoomOutUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endgrenade1( "-grenade1", IN_Grenade1Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startgrenade1( "+grenade1", IN_Grenade1Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endgrenade2( "-grenade2", IN_Grenade2Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startgrenade2( "+grenade2", IN_Grenade2Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startlookspin("+lookspin", IN_LookSpinDown, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endlookspin("-lookspin", IN_LookSpinUp, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ #if defined( TF_CLIENT_DLL )
+-static ConCommand toggle_duck( "toggle_duck", IN_DuckToggle );
++static ConCommand toggle_duck( "toggle_duck", IN_DuckToggle , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ #endif
+ 
+ #ifdef INFESTED_DLL
+-static ConCommand endprevability( "-prevability", IN_PrevAbilityUp );
+-static ConCommand startprevability( "+prevability", IN_PrevAbilityDown );
+-static ConCommand endnextability( "-nextability", IN_NextAbilityUp );
+-static ConCommand startnextability( "+nextability", IN_NextAbilityDown );
+-static ConCommand endcurrentability( "-currentability", IN_CurrentAbilityUp );
+-static ConCommand startcurrentability( "+currentability", IN_CurrentAbilityDown );
+-static ConCommand endability1( "-ability1", IN_Ability1Up );
+-static ConCommand startability1( "+ability1", IN_Ability1Down );
+-static ConCommand endability2( "-ability2", IN_Ability2Up );
+-static ConCommand startability2( "+ability2", IN_Ability2Down );
+-static ConCommand endability3( "-ability3", IN_Ability3Up );
+-static ConCommand startability3( "+ability3", IN_Ability3Down );
+-static ConCommand endability4( "-ability4", IN_Ability4Up );
+-static ConCommand startability4( "+ability4", IN_Ability4Down );
+-static ConCommand endability5( "-ability5", IN_Ability5Up );
+-static ConCommand startability5( "+ability5", IN_Ability5Down );
++static ConCommand endprevability( "-prevability", IN_PrevAbilityUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startprevability( "+prevability", IN_PrevAbilityDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endnextability( "-nextability", IN_NextAbilityUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startnextability( "+nextability", IN_NextAbilityDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endcurrentability( "-currentability", IN_CurrentAbilityUp , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startcurrentability( "+currentability", IN_CurrentAbilityDown , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endability1( "-ability1", IN_Ability1Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startability1( "+ability1", IN_Ability1Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endability2( "-ability2", IN_Ability2Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startability2( "+ability2", IN_Ability2Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endability3( "-ability3", IN_Ability3Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startability3( "+ability3", IN_Ability3Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endability4( "-ability4", IN_Ability4Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startability4( "+ability4", IN_Ability4Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand endability5( "-ability5", IN_Ability5Up , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand startability5( "+ability5", IN_Ability5Down , "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ #endif
+ 
+ // Xbox 360 stub commands
+-static ConCommand xboxmove("xmove", IN_XboxStub);
+-static ConCommand xboxlook("xlook", IN_XboxStub);
++static ConCommand xboxmove("xmove", IN_XboxStub, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
++static ConCommand xboxlook("xlook", IN_XboxStub, "", FCVAR_CLIENTCMD_CAN_EXECUTE );
+ 
+ /*
+ ============
+diff --git a/game/client/particlemgr.h b/game/client/particlemgr.h
+index 9afb3ff..a1ad2c0 100644
+--- a/game/client/particlemgr.h
++++ b/game/client/particlemgr.h
+@@ -119,11 +119,7 @@ entities. Each one is useful under different conditions.
+ #include "tier0/fasttimer.h"
+ #include "utllinkedlist.h"
+ #include "utldict.h"
+-#ifdef WIN32
+-#include <typeinfo.h>
+-#else
+ #include <typeinfo>
+-#endif
+ #include "tier1/utlintrusivelist.h"
+ #include "tier1/utlobjectreference.h"
+ #include "tier1/utlstring.h"
+diff --git a/game/client/physics_main_client.cpp b/game/client/physics_main_client.cpp
+index b8cd87d..b35e3fe 100644
+--- a/game/client/physics_main_client.cpp
++++ b/game/client/physics_main_client.cpp
+@@ -7,7 +7,7 @@
+ #include "cbase.h"
+ #include "c_baseentity.h"
+ #ifdef WIN32
+-#include <typeinfo.h>
++#include <typeinfo>
+ #endif
+ #include "tier0/vprof.h"
+ 
+diff --git a/game/client/portal/portal_render_targets.cpp b/game/client/portal/portal_render_targets.cpp
+index 310a79c..3ed5aed 100644
+--- a/game/client/portal/portal_render_targets.cpp
++++ b/game/client/portal/portal_render_targets.cpp
+@@ -138,11 +138,8 @@ void CPortalRenderTargets::InitClientRenderTargets( IMaterialSystem* pMaterialSy
+ 	// Water effects & camera from the base class (standard HL2 targets)
+ 	BaseClass::SetupClientRenderTargets( pMaterialSystem, pHardwareConfig, nWaterRenderTargetResolution, 256 );
+ 
+-	// If they don't support stencils, allocate render targets for drawing portals.
+-	// TODO: When stencils are default, do the below check before bothering to allocate the RTs
+-	//		and make sure that switching from Stencil<->RT mode reinits the material system.
+-//	if ( materials->StencilBufferBits() == 0 )
+-	if ( IsPC() || !IsGameConsole() )
++	// Only allocate fallback portal render targets when the hardware lacks a stencil buffer.
++	if ( ( IsPC() || !IsGameConsole() ) && ( pMaterialSystem->StencilBufferBits() == 0 ) )
+ 	{
+ 		m_Portal1Texture.Init( InitPortal1Texture( pMaterialSystem ) );
+ 		m_Portal2Texture.Init( InitPortal2Texture( pMaterialSystem ) );
+diff --git a/game/client/portal/portalrender.cpp b/game/client/portal/portalrender.cpp
+index 5dd098a..268ae54 100644
+--- a/game/client/portal/portalrender.cpp
++++ b/game/client/portal/portalrender.cpp
+@@ -921,7 +921,8 @@ bool CPortalRender::DrawPortalsUsingStencils( CViewRender *pViewRender )
+ 		m_StencilState.m_nWriteMask = 0xFF;
+ 		m_StencilState.m_nReferenceValue = 0;
+ 		pRenderContext->SetStencilState( m_StencilState );
+-		pRenderContext->PerformFullScreenStencilOperation();	// Clear stencil. Is this really necessary?
++		// Use hardware stencil clear (value 0) instead of drawing a fullscreen quad.
++		pRenderContext->ClearBuffers( false, false, true );
+ 		pPortalQuadMesh = NULL;	// NULL it out so we know to restore our dynamic mesh later
+ 
+         m_RecursiveViewComplexFrustums[0].RemoveAll(); //clear any garbage leftover in the complex frustums from last frame
+diff --git a/game/client/portal2/c_npc_personality_core.cpp b/game/client/portal2/c_npc_personality_core.cpp
+index d9310fb..2d98a32 100644
+--- a/game/client/portal2/c_npc_personality_core.cpp
++++ b/game/client/portal2/c_npc_personality_core.cpp
+@@ -281,36 +281,56 @@ void CLightedMouthProxy::OnBind( void *pC_BaseEntity )
+ 
+ 	C_BaseEntity *pEntity = BindArgToEntity( pC_BaseEntity );
+ 
+-	// FIXME: this needs a fast lookup, entities through here should be matched to one of these 3 types.
++	// Fast O(1) ClientClass* lookup (populated once on first encounter) to avoid per-bind dynamic_cast.
+ 	float flLightAmount = 1.0f;
+-	C_NPC_Personality_Core *pCore = dynamic_cast< C_NPC_Personality_Core * >( pEntity );
++	static ClientClass *s_pCoreClientClass = NULL;
++	static ClientClass *s_pBossClientClass = NULL;
++	ClientClass *pClientClass = pEntity ? pEntity->GetClientClass() : NULL;
++
++	C_NPC_Personality_Core *pCore = NULL;
++	C_NPC_Wheatley_Boss *pBoss = NULL;
++	if ( pClientClass )
++	{
++		if ( pClientClass == s_pCoreClientClass )
++		{
++			pCore = static_cast< C_NPC_Personality_Core * >( pEntity );
++		}
++		else if ( pClientClass == s_pBossClientClass )
++		{
++			pBoss = static_cast< C_NPC_Wheatley_Boss * >( pEntity );
++		}
++		else if ( !s_pCoreClientClass && ( pCore = dynamic_cast< C_NPC_Personality_Core * >( pEntity ) ) != NULL )
++		{
++			s_pCoreClientClass = pClientClass;
++		}
++		else if ( !s_pBossClientClass && ( pBoss = dynamic_cast< C_NPC_Wheatley_Boss * >( pEntity ) ) != NULL )
++		{
++			s_pBossClientClass = pClientClass;
++		}
++	}
++
+ 	if ( pCore )
+ 	{
+ 		flLightAmount = pCore->GetMouthAmount();
+ 	}
+-	else 
++	else if ( pBoss )
+ 	{
+-		C_NPC_Wheatley_Boss *pBoss = dynamic_cast< C_NPC_Wheatley_Boss * >( pEntity );
+-
+-		if ( pBoss )
+-		{
+-			flLightAmount = pBoss->GetMouthAmount();
+-		}
+-		else
++		flLightAmount = pBoss->GetMouthAmount();
++	}
++	else
++	{
++		if ( GetGLaDOSActor() )
+ 		{
+-			if ( GetGLaDOSActor() )
+-			{
+-				C_BaseAnimating *pBaseAnim = GetGLaDOSActor()->GetBaseAnimating();
++			C_BaseAnimating *pBaseAnim = GetGLaDOSActor()->GetBaseAnimating();
+ 
+-				if ( pBaseAnim )
+-				{
+-					float flBaseLight = 0.2f;
+-					CPortal_Player *pPlayer = C_Portal_Player::GetLocalPortalPlayer();
+-					if ( pPlayer && !pPlayer->IsPotatosOn() )
+-						flBaseLight = 0.0f;
++			if ( pBaseAnim )
++			{
++				float flBaseLight = 0.2f;
++				CPortal_Player *pPlayer = C_Portal_Player::GetLocalPortalPlayer();
++				if ( pPlayer && !pPlayer->IsPotatosOn() )
++					flBaseLight = 0.0f;
+ 
+-					flLightAmount = MouthDecay( pBaseAnim->GetMouth()->mouthopen, s_GLaDOS_flDimmer, flBaseLight );
+-				}
++				flLightAmount = MouthDecay( pBaseAnim->GetMouth()->mouthopen, s_GLaDOS_flDimmer, flBaseLight );
+ 			}
+ 		}
+ 	}
+diff --git a/game/client/portal2/c_paint_stream.cpp b/game/client/portal2/c_paint_stream.cpp
+index 9ab4f4c..26ae6f6 100644
+--- a/game/client/portal2/c_paint_stream.cpp
++++ b/game/client/portal2/c_paint_stream.cpp
+@@ -39,6 +39,7 @@ END_RECV_TABLE();
+ LINK_ENTITY_TO_CLASS( paint_stream, C_PaintStream );
+ 
+ C_PaintStream::C_PaintStream()
++	: m_nCachedMaterialPaintType( NO_POWER )
+ {
+ 	RemoveFromLeafSystem();
+ }
+@@ -218,45 +219,38 @@ void BuildPortalMatrixListInAABB( const Vector& vCenter, const Vector& vExtents,
+ 
+ void C_PaintStream::DrawBlobs( IMaterial* pMaterial )
+ {
+-	NPaintRenderer::PortalMatrixList_t portalMatrixList;
+-	BuildPortalMatrixListInAABB( m_vCachedRenderOrigin, 0.5f * ( m_vCachedWorldMaxs - m_vCachedWorldMins ), portalMatrixList );
+-
+-	bool bListenServer = engine->IsClientLocalToActiveServer();
+-
+-	int nBlobCount;
+-	if ( bListenServer )
++	if ( !draw_paint_isosurface.GetBool() )
+ 	{
+-		nBlobCount = m_blobInterpolatedData.Count();
+-	}
+-	else
+-	{
+-		nBlobCount = m_blobs.Count();
++		return;
+ 	}
+ 
++	bool bListenServer = engine->IsClientLocalToActiveServer();
++	int nBlobCount = bListenServer ? m_blobInterpolatedData.Count() : m_blobs.Count();
+ 	if ( nBlobCount == 0 )
+ 	{
+ 		return;
+ 	}
+ 
+-	if( !draw_paint_isosurface.GetBool() )
+-	{
++	C_BasePlayer *pPlayer = GetSplitScreenViewPlayer();
++	if ( !pPlayer )
+ 		return;
+-	}
++
++	// Reuse static scratch buffers to avoid per-draw heap allocations.
++	static NPaintRenderer::PortalMatrixList_t portalMatrixList;
++	portalMatrixList.RemoveAll();
++	BuildPortalMatrixListInAABB( m_vCachedRenderOrigin, 0.5f * ( m_vCachedWorldMaxs - m_vCachedWorldMins ), portalMatrixList );
+ 
+ 	//setup light for this cube of blobs
+ 	modelrender->SetupLighting( m_vLightPosition );
+-	
+-
+-	C_BasePlayer *pPlayer = GetSplitScreenViewPlayer();
+-	if ( !pPlayer )
+-		return;
+ 
+ 	Vector vecPlayerPos = pPlayer->EyePosition();
+-	float flDistThreshold = pow( paintblob_draw_distance_from_eye.GetFloat(), 2.0f );
++	const float flDrawDist = paintblob_draw_distance_from_eye.GetFloat();
++	const float flDistThreshold = flDrawDist * flDrawDist;
+ 
+ 	int iNumParticles = 0;
+ 
+-	ImpParticleList particleList;
++	static ImpParticleList particleList;
++	particleList.RemoveAll();
+ 	if ( bListenServer )
+ 	{
+ 		particleList.EnsureCount( nBlobCount );
+@@ -316,7 +310,7 @@ void C_PaintStream::DrawBlobs( IMaterial* pMaterial )
+ 	particleList.SetCountNonDestructively( iNumParticles );
+ 	NPaintRenderer::Paintblob_Draw( m_nRenderMode, pMaterial, paintblob_isosurface_box_width.GetFloat(), portalMatrixList, particleList );
+ 
+-	portalMatrixList.Purge();
++	portalMatrixList.RemoveAll();
+ }
+ 
+ 
+@@ -344,13 +338,28 @@ int C_PaintStream::DrawModel( int flags, const RenderableInstance_t &instance )
+ 		}
+ 	}
+ 
+-	IMaterial *pMaterial = materials->FindMaterial( PaintStreamManager.GetPaintMaterialName( m_nPaintType ), TEXTURE_GROUP_OTHER, true );
++	if ( !m_CachedMaterial.IsValid() || m_nCachedMaterialPaintType != m_nPaintType )
++	{
++		m_CachedMaterial.Init( PaintStreamManager.GetPaintMaterialName( m_nPaintType ), TEXTURE_GROUP_OTHER, true );
++		m_nCachedMaterialPaintType = m_nPaintType;
++	}
++	IMaterial *pMaterial = m_CachedMaterial;
+ 
+-	// FIXME: Only do this once a frame for the first ice sculpture rendered
+-	// This is for making blobs transparent
+-	if ( (CurrentViewID() != VIEW_SHADOW_DEPTH_TEXTURE) && pMaterial->NeedsFullFrameBufferTexture() )
++	// Only copy the framebuffer refract texture once per frame per view.
++	const int nViewID = CurrentViewID();
++	if ( ( nViewID != VIEW_SHADOW_DEPTH_TEXTURE ) && pMaterial && pMaterial->NeedsFullFrameBufferTexture() )
+ 	{
+-		UpdateRefractTexture();
++		const int nSlot = GET_ACTIVE_SPLITSCREEN_SLOT();
++		static int s_nLastRefractFrame = -1;
++		static int s_nLastRefractViewID = -1;
++		static int s_nLastRefractSlot = -1;
++		if ( gpGlobals->framecount != s_nLastRefractFrame || nViewID != s_nLastRefractViewID || nSlot != s_nLastRefractSlot )
++		{
++			UpdateRefractTexture();
++			s_nLastRefractFrame = gpGlobals->framecount;
++			s_nLastRefractViewID = nViewID;
++			s_nLastRefractSlot = nSlot;
++		}
+ 	}
+ 
+ 
+@@ -419,6 +428,8 @@ void InterpolateBlobData( float flCurrentTime, const BlobInterpolationData_t& da
+ 	int b = 0;
+ 	const BlobDataVector_t& blobVectorA = dataA.m_blobData;
+ 	const BlobDataVector_t& blobVectorB = dataB.m_blobData;
++	// Hoist ghost transform scratch vector out of the per-blob loop (at most 2 entries).
++	CUtlVector< VMatrix > ghostTransformMatrices( 0, 2 );
+ 	for ( ; a < blobVectorA.Count() && b < blobVectorB.Count(); )
+ 	{
+ 		const BlobData_t& blobA = blobVectorA[a];
+@@ -430,7 +441,7 @@ void InterpolateBlobData( float flCurrentTime, const BlobInterpolationData_t& da
+ 			blobData.m_blobID = blobA.m_blobID;
+ 			blobData.m_flScale = Lerp( flPercent, blobA.m_flScale, blobB.m_flScale );
+ 
+-			CUtlVector< VMatrix > ghostTransformMatrices;
++			ghostTransformMatrices.RemoveAll();
+ 
+ 			// interpolate position
+ 			if ( blobB.m_bTeleportedThisFrame )
+diff --git a/game/client/portal2/c_paint_stream.h b/game/client/portal2/c_paint_stream.h
+index b6b42ea..e273dd1 100644
+--- a/game/client/portal2/c_paint_stream.h
++++ b/game/client/portal2/c_paint_stream.h
+@@ -96,6 +96,8 @@ private:
+ 
+ 	// client only
+ 	void DrawBlobs( IMaterial* pMaterial );
++	CMaterialReference m_CachedMaterial;
++	PaintPowerType m_nCachedMaterialPaintType;
+ };
+ 
+ typedef C_PaintStream CPaintStream;
+diff --git a/game/client/portal2/c_paintblob_render.cpp b/game/client/portal2/c_paintblob_render.cpp
+index c45ccca..86af035 100644
+--- a/game/client/portal2/c_paintblob_render.cpp
++++ b/game/client/portal2/c_paintblob_render.cpp
+@@ -227,7 +227,7 @@ void Paintblob_Draw( int renderMode, IMaterial *pMaterial, float flCubeWidth, co
+ 				// Then if we are in splitscreen, we have to reduce even further. (1.26 ^ 3 == 2).
+ 				// In that case we have 8 times less polys than normal.
+ 				// We disable it in PIP as we prefer be a little bit slower but not change the resolution from one frame to the other.
+-				flViewScale = 1.26;
++				flViewScale *= 1.26f;
+ 			}
+ 		}
+ 	}
+diff --git a/game/client/portal2/c_prop_paint_bomb.cpp b/game/client/portal2/c_prop_paint_bomb.cpp
+index 0cbb557..e3b296c 100644
+--- a/game/client/portal2/c_prop_paint_bomb.cpp
++++ b/game/client/portal2/c_prop_paint_bomb.cpp
+@@ -31,7 +31,8 @@ ConVar cl_draw_paint_bomb_with_blobs( "cl_draw_paint_bomb_with_blobs", "1" );
+ C_PropPaintBomb::C_PropPaintBomb( void )
+ 				: m_nPaintPowerType( NO_POWER ),
+ 				  m_nPrevPaintPowerType( NO_POWER ),
+-				  m_flAccumulatedTime( 0.f )
++				  m_flAccumulatedTime( 0.f ),
++				  m_nCachedMaterialPaintType( NO_POWER )
+ {
+ 	m_flLastUpdateTime = gpGlobals->curtime;
+ }
+@@ -226,30 +227,25 @@ int C_PropPaintBomb::DrawModel( int flags, const RenderableInstance_t &instance
+ 	//setup light for this cube of blobs
+ 	modelrender->SetupLighting( vCenter );
+ 
+-	C_BasePlayer *pPlayer = GetSplitScreenViewPlayer();
+-	Vector vecPlayerPos = pPlayer->EyePosition();
+-
+-	int iNumParticles = 0;
+-
+-	ImpParticleList particleList;
+-	particleList.EnsureCount( m_blobs.Count() );
++	static ImpParticleList particleList;
++	particleList.RemoveAll();
++	particleList.EnsureCount( nCount );
+ 
+ 	for ( int i = 0; i < nCount; ++i )
+ 	{
+-		const Vector& vPos = m_blobs[i].vPosition;
+-
+ 		ImpParticle* imp_particle = &( particleList[ i ] );
+-		imp_particle->center = vPos;
++		imp_particle->center = m_blobs[i].vPosition;
+ 		imp_particle->setFieldScale( m_blobs[i].flRadius );
+-
+-		++iNumParticles;
+ 	}
+ 
+-	particleList.SetCountNonDestructively( iNumParticles );
+-
+-	IMaterial *pMaterial = materials->FindMaterial( PaintStreamManager.GetPaintMaterialName( m_nPaintPowerType ), TEXTURE_GROUP_OTHER, true );
+-	NPaintRenderer::PortalMatrixList_t portalMatrixList;
+-	NPaintRenderer::Paintblob_Draw( BLOB_RENDER_BLOBULATOR, pMaterial, paintblob_isosurface_box_width.GetFloat(), portalMatrixList, particleList );
++	if ( !m_CachedMaterial.IsValid() || m_nCachedMaterialPaintType != m_nPaintPowerType )
++	{
++		m_CachedMaterial.Init( PaintStreamManager.GetPaintMaterialName( m_nPaintPowerType ), TEXTURE_GROUP_OTHER, true );
++		m_nCachedMaterialPaintType = m_nPaintPowerType;
++	}
++	static NPaintRenderer::PortalMatrixList_t portalMatrixList;
++	portalMatrixList.RemoveAll();
++	NPaintRenderer::Paintblob_Draw( BLOB_RENDER_BLOBULATOR, m_CachedMaterial, paintblob_isosurface_box_width.GetFloat(), portalMatrixList, particleList );
+ 
+ 	return 1;
+ }
+diff --git a/game/client/portal2/c_prop_paint_bomb.h b/game/client/portal2/c_prop_paint_bomb.h
+index 489cb04..a5bd102 100644
+--- a/game/client/portal2/c_prop_paint_bomb.h
++++ b/game/client/portal2/c_prop_paint_bomb.h
+@@ -45,6 +45,8 @@ private:
+ 	void UpdateBlobs( float flDeltaTime );
+ 	void CreatePaintBombPaintBlobs( void );
+ 	void CleansePaintPower( void );
++	CMaterialReference m_CachedMaterial;
++	PaintPowerType m_nCachedMaterialPaintType;
+ 
+ 	PaintPowerType m_nPaintPowerType;
+ 	PaintPowerType m_nPrevPaintPowerType;
+diff --git a/game/client/portal2/c_prop_tractorbeam.cpp b/game/client/portal2/c_prop_tractorbeam.cpp
+index 419a6c4..15f8170 100644
+--- a/game/client/portal2/c_prop_tractorbeam.cpp
++++ b/game/client/portal2/c_prop_tractorbeam.cpp
+@@ -59,6 +59,7 @@ protected:
+ 	float	m_flRotationStartTime;
+ 
+ 	CUtlReference<CNewParticleEffect> m_hEmitterEffect[NUM_EMITTER_POINTS];
++	int		m_nReversalPoseParam;
+ };
+ 
+ #define BASE_ROT_UNITS	120.0f
+@@ -187,6 +188,7 @@ void C_PropTractorBeamProjector::Spawn( void )
+ 	m_bEffectsActive = false;
+ 	m_bActivated = false;
+ 	m_bNoEmitterParticles = true;
++	m_nReversalPoseParam = -1;
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -293,8 +295,14 @@ void C_PropTractorBeamProjector::ClientThink( void )
+ 
+ 	// Update the pose params for the armature
+ 	float flArmPose = CalculateArmaturePose();
+-	int nPoseParam = LookupPoseParameter( "reversal" ); // FIXME: Cache this!
+-	SetPoseParameter( nPoseParam, flArmPose );
++	if ( m_nReversalPoseParam < 0 )
++	{
++		m_nReversalPoseParam = LookupPoseParameter( "reversal" );
++	}
++	if ( m_nReversalPoseParam >= 0 )
++	{
++		SetPoseParameter( m_nReversalPoseParam, flArmPose );
++	}
+ 
+ 	// Update the rotation direction
+ 	float flAnimSpeed = CalculateRotationPose();
+diff --git a/game/server/physics_main.cpp b/game/server/physics_main.cpp
+index 4dcf779..d8109f2 100644
+--- a/game/server/physics_main.cpp
++++ b/game/server/physics_main.cpp
+@@ -8,7 +8,7 @@
+ 
+ #include "cbase.h"
+ #ifdef _WIN32
+-#include "typeinfo.h"
++#include <typeinfo>
+ // BUGBUG: typeinfo stomps some of the warning settings (in yvals.h)
+ #pragma warning(disable:4244)
+ #elif POSIX
+diff --git a/game/server/portal/npc_security_camera.cpp b/game/server/portal/npc_security_camera.cpp
+index 7c2f287..6dbfe4e 100644
+--- a/game/server/portal/npc_security_camera.cpp
++++ b/game/server/portal/npc_security_camera.cpp
+@@ -128,6 +128,8 @@ CNPC_SecurityCamera::CNPC_SecurityCamera( void )
+ 	m_flPingTime		= 0;
+ 	m_flLastSight		= 0;
+ 	m_bBlinkState		= false;
++	m_nPitchPoseParam	= -1;
++	m_nYawPoseParam		= -1;
+ 	m_bEnabled			= false;
+ 	m_vecCurrentAngles	= QAngle( 0.0f, 0.0f, 0.0f );
+ 	m_vecPingLocation	= Vector( 0.0f, 0.0f, 0.0f );
+@@ -562,13 +564,19 @@ bool CNPC_SecurityCamera::UpdateFacing( void )
+ 
+ 		RANDOM_CEG_TEST_SECRET();
+ 
+-		// Update pitch
+-		int iPose = LookupPoseParameter( SECURITY_CAMERA_BC_PITCH );
+-		SetPoseParameter( iPose, m_vecCurrentAngles.x );
++		// Update pitch (cached pose parameter)
++		if ( m_nPitchPoseParam < 0 )
++		{
++			m_nPitchPoseParam = LookupPoseParameter( SECURITY_CAMERA_BC_PITCH );
++		}
++		SetPoseParameter( m_nPitchPoseParam, m_vecCurrentAngles.x );
+ 
+-		// Update yaw
+-		iPose = LookupPoseParameter( SECURITY_CAMERA_BC_YAW );
+-		SetPoseParameter( iPose, m_vecCurrentAngles.y );
++		// Update yaw (cached pose parameter)
++		if ( m_nYawPoseParam < 0 )
++		{
++			m_nYawPoseParam = LookupPoseParameter( SECURITY_CAMERA_BC_YAW );
++		}
++		SetPoseParameter( m_nYawPoseParam, m_vecCurrentAngles.y );
+ 
+ 		InvalidateBoneCache();
+ 	}
+diff --git a/game/server/portal/npc_security_camera.h b/game/server/portal/npc_security_camera.h
+index 0418ce2..bcb083a 100644
+--- a/game/server/portal/npc_security_camera.h
++++ b/game/server/portal/npc_security_camera.h
+@@ -146,6 +146,8 @@ private:
+ 	Vector  m_vecPingLocation;
+ 
+ 	CSoundPatch		*m_pMovementSound;
++	int				m_nPitchPoseParam;
++	int				m_nYawPoseParam;
+ 
+ 	COutputEvent m_OnDeploy;
+ 	COutputEvent m_OnRetire;
+diff --git a/game/server/portal/portal_player.cpp b/game/server/portal/portal_player.cpp
+index 2c890f7..16cb463 100644
+--- a/game/server/portal/portal_player.cpp
++++ b/game/server/portal/portal_player.cpp
+@@ -2505,7 +2505,8 @@ void CPortal_Player::SetupBones( matrix3x4a_t *pBoneToWorld, int boneMask )
+ 		GetSkeleton( pStudioHdr, pos, q, boneMask );
+ 	}
+ 
+-	CBaseAnimating *pParent = dynamic_cast< CBaseAnimating* >( GetMoveParent() );
++	CBaseEntity *pMoveParent = GetMoveParent();
++	CBaseAnimating *pParent = pMoveParent ? pMoveParent->GetBaseAnimating() : NULL;
+ 	if ( pParent )
+ 	{
+ 		// We're doing bone merging, so do special stuff here.
+diff --git a/game/server/portal2/env_portal_laser.cpp b/game/server/portal2/env_portal_laser.cpp
+index 1410a3d..e5f1bd2 100644
+--- a/game/server/portal2/env_portal_laser.cpp
++++ b/game/server/portal2/env_portal_laser.cpp
+@@ -1553,25 +1553,58 @@ void CPortalLaser::FireLaser( const Vector &vecStart, const Vector &vecDirection
+ //-----------------------------------------------------------------------------
+ inline bool CPortalLaser::InPVS( void )
+ {
+-	// FIXME: While we wait for a better query solution, always let lasers think they're in the PVS
+-	return true;
++	// Always think if part of a reflected/chained laser or before the first trace establishes an endpoint.
++	if ( m_pParentLaser || m_pChildLaser || m_hReflector.Get() != NULL || m_vEndPoint.Get() == vec3_origin )
++		return true;
++
++	const int nLaserArea = engine->GetArea( GetAbsOrigin() );
++	const int nEndArea = engine->GetArea( m_vEndPoint.Get() );
++	if ( nLaserArea < 0 || nEndArea < 0 )
++		return true;
+ 
+-	/*
+-	// Check all players for being within our connectable area
+-	for ( int i = 1; i <= gpGlobals->maxClients; i++ )
++	const int nPortalCount = CPortal_Base2D_Shared::AllPortals.Count();
++	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
+ 	{
+ 		CBasePlayer *pPlayer = UTIL_PlayerByIndex( i );
+ 		if ( pPlayer == NULL )
+ 			continue;
+ 
+ 		const int nPlayerArea = engine->GetArea( pPlayer->GetAbsOrigin() );
+-		const int nLaserArea = engine->GetArea( GetAbsOrigin() );
+-		if ( engine->CheckAreasConnected( nPlayerArea, nLaserArea ) )
++		if ( nPlayerArea < 0 )
+ 			return true;
++
++		if ( engine->CheckAreasConnected( nPlayerArea, nLaserArea ) ||
++		     ( nEndArea != nLaserArea && engine->CheckAreasConnected( nPlayerArea, nEndArea ) ) )
++		{
++			return true;
++		}
++
++		// Check visibility across active linked portal pairs.
++		for ( int p = 0; p < nPortalCount; ++p )
++		{
++			CPortal_Base2D *pPortal = CPortal_Base2D_Shared::AllPortals[p];
++			if ( !pPortal || !pPortal->IsActivedAndLinked() )
++				continue;
++
++			CPortal_Base2D *pLinked = pPortal->m_hLinkedPortal.Get();
++			if ( !pLinked )
++				continue;
++
++			const int nPortalArea = engine->GetArea( pPortal->GetAbsOrigin() );
++			if ( nPortalArea >= 0 && engine->CheckAreasConnected( nPlayerArea, nPortalArea ) )
++			{
++				const int nLinkedArea = engine->GetArea( pLinked->GetAbsOrigin() );
++				if ( nLinkedArea < 0 ||
++				     engine->CheckAreasConnected( nLinkedArea, nLaserArea ) ||
++				     ( nEndArea != nLaserArea && engine->CheckAreasConnected( nLinkedArea, nEndArea ) ) )
++				{
++					return true;
++				}
++			}
++		}
+ 	}
+ 
+ 	return false;
+-	*/
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -1581,9 +1614,12 @@ void CPortalLaser::StrikeThink( void )
+ {
+ 	VPROF_BUDGET( "CPortalLaser::StrikeThink", VPROF_BUDGETGROUP_GAME );
+ 
+-	// If no one can see us, then don't do the expensive work here
++	// If no one can see us, skip expensive traces/sound work but keep the think loop alive.
+ 	if ( InPVS() == false )
++	{
++		SetNextThink( gpGlobals->curtime + portal_laser_normal_update.GetFloat() );
+ 		return;
++	}
+ 
+ 	// turn off spark
+ 	m_bShouldSpark = false;
+diff --git a/game/server/portal2/npc_hover_turret.cpp b/game/server/portal2/npc_hover_turret.cpp
+index 3f6ba7e..2c056e9 100644
+--- a/game/server/portal2/npc_hover_turret.cpp
++++ b/game/server/portal2/npc_hover_turret.cpp
+@@ -876,7 +876,7 @@ void CNPC_HoverTurret::AimThink( void )
+ 		
+ 		m_vecTargetPos = vecEnemyPosition;
+ 
+-		if ( vecEnemyMovement.Length() > HOVER_TURRET_TARGET_LOSS_DISTANCE )
++		if ( vecEnemyMovement.LengthSqr() > ( HOVER_TURRET_TARGET_LOSS_DISTANCE * HOVER_TURRET_TARGET_LOSS_DISTANCE ) )
+ 		{
+ 			bAbortAim = true;
+ 		}
+diff --git a/game/server/portal2/prop_personality_sphere.cpp b/game/server/portal2/prop_personality_sphere.cpp
+index b3e0db6..d574589 100644
+--- a/game/server/portal2/prop_personality_sphere.cpp
++++ b/game/server/portal2/prop_personality_sphere.cpp
+@@ -564,7 +564,8 @@ void CPropPersonalitySphere::UpdatePositions( void )
+ 	if ( !m_bHeld )
+ 	{
+ //		Msg("%f - %f\n",vecVelocity.Length(), 400.0f*(gpGlobals->curtime - GetLastThink() ) );
+-		if( vecVelocity.Length() > 400.0f*(gpGlobals->curtime - GetLastThink() ) )
++		const float flVelThresh = 400.0f * ( gpGlobals->curtime - GetLastThink() );
++		if ( flVelThresh < 0.0f || vecVelocity.LengthSqr() > flVelThresh * flVelThresh )
+ 		{
+ 			TrySpeakLine ( SPHERE_EVENT_VELOCITY_DOWN_HIGH, 5 );		
+ 		}
+@@ -586,7 +587,7 @@ void CPropPersonalitySphere::UpdatePositions( void )
+ 		flBestFit = 1;
+ 		iBestLine = SPHERE_EVENT_VELOCITY_UP_HIGH;
+ 	}
+-	else if( pPlayer->GetAbsVelocity().Length() > 400.0f )
++	else if ( pPlayer->GetAbsVelocity().LengthSqr() > ( 400.0f * 400.0f ) )
+ 	{
+ 		// Moving fast in some weird direction
+ 		flBestFit = 1;
+@@ -843,7 +844,7 @@ void CPropPersonalitySphere::VPhysicsCollision( int index, gamevcollisionevent_t
+ 		{
+ 			Vector vecVelocity = pEvent->preVelocity[index];// GetAbsVelocity();
+ //			Msg("Impacted with speed %f\n", vecVelocity.Length() );
+-			if( vecVelocity.Length() > 100.f )
++			if ( vecVelocity.LengthSqr() > ( 100.0f * 100.0f ) )
+ 			{
+ 				TrySpeakLine ( SPHERE_EVENT_HURT, 6 );
+ 			}
+diff --git a/game/server/portal2/prop_weightedcube.cpp b/game/server/portal2/prop_weightedcube.cpp
+index 5f40a68..21037e0 100644
+--- a/game/server/portal2/prop_weightedcube.cpp
++++ b/game/server/portal2/prop_weightedcube.cpp
+@@ -725,31 +725,13 @@ void CPropWeightedCube::SetCubeSkin( void )
+ 			{
+ 				//Bounce painted
+ 			case BOUNCE_POWER:
+-				{
+-					if( m_bRusted )
+-					{
+-						// FIXME
+-						SetSkin( CUBE_REFLECTIVE_BOUNCE_SKIN );
+-					}
+-					else
+-					{
+-						SetSkin( CUBE_REFLECTIVE_BOUNCE_SKIN );
+-					}
+-				}
++				// Reflective cube model shares a single bounce-painted skin for clean and rusted variants.
++				SetSkin( CUBE_REFLECTIVE_BOUNCE_SKIN );
+ 				break;
+ 				//Speed painted
+ 			case SPEED_POWER:
+-				{
+-					if( m_bRusted )
+-					{
+-						// FIXME
+-						SetSkin( CUBE_REFLECTIVE_SPEED_SKIN );
+-					}
+-					else
+-					{
+-						SetSkin( CUBE_REFLECTIVE_SPEED_SKIN );
+-					}
+-				}
++				// Reflective cube model shares a single speed-painted skin for clean and rusted variants.
++				SetSkin( CUBE_REFLECTIVE_SPEED_SKIN );
+ 				break;
+ 				//Not painted
+ 			default:
+diff --git a/game/server/portal2/trigger_tractorbeam.cpp b/game/server/portal2/trigger_tractorbeam.cpp
+index 715ea38..24554e8 100644
+--- a/game/server/portal2/trigger_tractorbeam.cpp
++++ b/game/server/portal2/trigger_tractorbeam.cpp
+@@ -392,7 +392,10 @@ void CTrigger_TractorBeam::StartTouch( CBaseEntity *pOther )
+ 			// force detach the object from the previous beam move on to the new beam
+ 			if ( beamHistory.m_beams.Count() )
+ 			{
+-				assert_cast< CTrigger_TractorBeam* >( beamHistory.m_beams[0].m_hBeamHandle.Get() )->ForceDetachEntity( pOther );
++				if ( CTrigger_TractorBeam *pPrevBeam = assert_cast< CTrigger_TractorBeam* >( beamHistory.m_beams[0].m_hBeamHandle.Get() ) )
++				{
++					pPrevBeam->ForceDetachEntity( pOther );
++				}
+ 			}
+ 			beamHistory.UpdateBeam( this );
+ 		}
+diff --git a/game/shared/portal/paint_blobs_shared.cpp b/game/shared/portal/paint_blobs_shared.cpp
+index 122a998..8c6830f 100644
+--- a/game/shared/portal/paint_blobs_shared.cpp
++++ b/game/shared/portal/paint_blobs_shared.cpp
+@@ -2076,7 +2076,9 @@ void PaintBlobUpdate( const PaintBlobVector_t& blobList )
+ 	if ( blobList.Count() == 0 )
+ 		return;
+ 
+-	PaintBlobVector_t firstPass;
++	// Reuse static scratch vectors across ticks to avoid per-tick heap allocations.
++	static PaintBlobVector_t firstPass;
++	firstPass.RemoveAll();
+ 	firstPass.EnsureCount( blobList.Count() );
+ 	int nFirstPassCount = 0;
+ 	for ( int i=0; i<blobList.Count(); ++i )
+@@ -2111,9 +2113,12 @@ void PaintBlobUpdate( const PaintBlobVector_t& blobList )
+ 	if ( nFirstPassCount == 0 )
+ 		return;
+ 
+-	PaintBlobVector_t blobsInBeam;
+-	PaintBlobVector_t blobsInAir;
+-	PaintBlobVector_t blobsInStreak;
++	static PaintBlobVector_t blobsInBeam;
++	static PaintBlobVector_t blobsInAir;
++	static PaintBlobVector_t blobsInStreak;
++	blobsInBeam.RemoveAll();
++	blobsInAir.RemoveAll();
++	blobsInStreak.RemoveAll();
+ 	SplitBlobsIntoMovementGroup( firstPass, blobsInBeam, blobsInAir, blobsInStreak );
+ 	// do SIMD update here
+ 	BlobsInAirUpdate_SIMD blobAirSIMD( blobsInAir );
+@@ -2121,7 +2126,8 @@ void PaintBlobUpdate( const PaintBlobVector_t& blobList )
+ 
+ 
+ 	int nSecondPassCount = 0;
+-	PaintBlobVector_t secondPass;
++	static PaintBlobVector_t secondPass;
++	secondPass.RemoveAll();
+ 	secondPass.EnsureCount( firstPass.Count() );
+ 
+ 	V_memcpy( secondPass.Base(), blobsInAir.Base(), blobsInAir.Count() * sizeof( CBasePaintBlob* ) );
+@@ -2148,18 +2154,22 @@ void PaintBlobUpdate( const PaintBlobVector_t& blobList )
+ 		const Vector& vecBeamEnd = pBeam->GetEndPoint();
+ 		float flBeamRadius = pBeam->GetBeamRadius();
+ 
+-		// TODO: trace beam ray, if not hit anything, skip all these blobs
++		// World-space AABB extents must be symmetric on all 3 axes so non-X-aligned beams have full radius.
+ 		Ray_t blobRay;
+-		Vector vBeamExtents( 0.f, flBeamRadius, flBeamRadius );
++		Vector vBeamExtents( flBeamRadius, flBeamRadius, flBeamRadius );
+ 		blobRay.Init( vecBeamStart, vecBeamEnd, -vBeamExtents, vBeamExtents );
+ 
+ 		CBaseEntity* ppEntities[ MAX_BLOB_TRACE_ENTITY_RESULTS ];
+ 		BlobTraceEnum entEnum( ppEntities, ARRAYSIZE( ppEntities ), BLOB_TRACE_DYNAMIC_MASK );
+ 		UTIL_Blob_EnumerateEntitiesAlongRay( blobRay, &entEnum );
+ 
+-		CUtlVector< std::pair< float, float > > beamBadSectionList;
++		static CUtlVector< std::pair< float, float > > beamBadSectionList;
++		beamBadSectionList.RemoveAll();
+ 		Ray_t invBlobRay;
+-		invBlobRay.Init( vecBeamEnd, vecBeamStart, -vBeamExtents, vBeamExtents );
++		if ( entEnum.GetCount() > 0 )
++		{
++			invBlobRay.Init( vecBeamEnd, vecBeamStart, -vBeamExtents, vBeamExtents );
++		}
+ 		for ( int i=0; i<entEnum.GetCount(); ++i )
+ 		{
+ 			CBaseEntity *pHitEntity = ppEntities[i];
+diff --git a/game/shared/portal/paint_power_user.h b/game/shared/portal/paint_power_user.h
+index b1ad1d4..9a3debf 100644
+--- a/game/shared/portal/paint_power_user.h
++++ b/game/shared/portal/paint_power_user.h
+@@ -635,7 +635,11 @@ void PaintPowerUser<BaseEntityType>::ForceSetPaintPower( const PaintPowerInfo_t&
+ template< typename BaseEntityType >
+ void PaintPowerUser<BaseEntityType>::ForcePaintPowerToState( PaintPowerType type, PaintPowerState newState )
+ {
+-	// TODO: Implement some error checking for edge cases here.
++	if ( type < 0 || type >= PAINT_POWER_TYPE_COUNT )
++	{
++		AssertMsg1( false, "ForcePaintPowerToState: invalid paint power type %d", (int)type );
++		return;
++	}
+ 	m_PaintPowers[type].m_State = newState;
+ }
+ 
+diff --git a/game/shared/portal/portal_gamemovement.cpp b/game/shared/portal/portal_gamemovement.cpp
+index 32bd708..5abe94d 100644
+--- a/game/shared/portal/portal_gamemovement.cpp
++++ b/game/shared/portal/portal_gamemovement.cpp
+@@ -4152,7 +4152,7 @@ int CPortalGameMovement::TryPlayerMove( Vector *pFirstDest, trace_t *pFirstTrace
+ 		MoveHelper( )->AddToTouched( pm, mv->m_vecVelocity );
+ 
+ 
+-		if ( player->GetAbsVelocity().AsVector2D().Length() > 275.0f )
++		if ( player->GetAbsVelocity().AsVector2D().LengthSqr() > ( 275.0f * 275.0f ) )
+ 		{
+ 			if ( pm.m_pEnt && pm.m_pEnt->GetMoveType() == MOVETYPE_VPHYSICS )
+ 			{
+diff --git a/game/shared/portal/portal_gamerules.cpp b/game/shared/portal/portal_gamerules.cpp
+index f51399b..8d155cd 100644
+--- a/game/shared/portal/portal_gamerules.cpp
++++ b/game/shared/portal/portal_gamerules.cpp
+@@ -101,7 +101,10 @@ LINK_ENTITY_TO_CLASS_ALIASED( portal_gamerules, PortalGameRulesProxy );
+ CPortalGameRules::CPortalGameRules()
+ {
+ #ifndef CLIENT_DLL
+-	g_pCVar->FindVar( "sv_maxreplay" )->SetValue( "1.5" );
++	if ( ConVar *pMaxReplay = g_pCVar->FindVar( "sv_maxreplay" ) )
++	{
++		pMaxReplay->SetValue( "1.5" );
++	}
+ 
+ 	if ( !GlobalEntity_IsInTable( "player_regenerates_health" ) )
+ 		GlobalEntity_Add( MAKE_STRING("player_regenerates_health"), gpGlobals->mapname, GLOBAL_ON );
+diff --git a/game/shared/portal/portal_mp_gamerules.cpp b/game/shared/portal/portal_mp_gamerules.cpp
+index adf14be..be8ffb2 100644
+--- a/game/shared/portal/portal_mp_gamerules.cpp
++++ b/game/shared/portal/portal_mp_gamerules.cpp
+@@ -349,7 +349,10 @@ CPortalMPGameRules::CPortalMPGameRules()
+ 
+ 	/// ????
+ 	{
+-		g_pCVar->FindVar( "sv_maxreplay" )->SetValue( "1.5" );
++		if ( ConVar *pMaxReplay = g_pCVar->FindVar( "sv_maxreplay" ) )
++		{
++			pMaxReplay->SetValue( "1.5" );
++		}
+ 
+ 		//Set health regeneration to enabled
+ 		if ( !GlobalEntity_IsInTable( "player_regenerates_health" ) )
+diff --git a/game/shared/portal/portal_player_shared.cpp b/game/shared/portal/portal_player_shared.cpp
+index 974311b..e1de616 100644
+--- a/game/shared/portal/portal_player_shared.cpp
++++ b/game/shared/portal/portal_player_shared.cpp
+@@ -793,7 +793,7 @@ void CPlayerAnimState::ComputePoseParam_BodyLookYaw( void )
+ 	
+ 	GetOuterAbsVelocity( vel );
+ 
+-	bool isMoving = ( vel.Length() > 1.0f ) ? true : false;
++	bool isMoving = ( vel.LengthSqr() > 1.0f );
+ 
+ 	if ( !isMoving )
+ 	{
+@@ -1098,7 +1098,7 @@ void CPortal_Player::PollForUseEntity( bool bBasicUse, CBaseEntity **ppUseEnt, C
+ 	{
+ 		// We're not preventing new grabs... check the auto grab state
+ 
+-		if ( bBasicUse || ( GameRules() && GameRules()->IsMultiplayer() && GetAbsVelocity().AsVector2D().Length() > 275.0f ) )
++		if ( bBasicUse || ( GameRules() && GameRules()->IsMultiplayer() && GetAbsVelocity().AsVector2D().LengthSqr() > ( 275.0f * 275.0f ) ) )
+ 		{
+ 			// They either just pressed used or are flying fast in multiplayer... mark this time to start auto grabbing
+ 			m_flUseKeyStartTime = gpGlobals->curtime;
+diff --git a/game/shared/portal/portal_playeranimstate.cpp b/game/shared/portal/portal_playeranimstate.cpp
+index 5d0ab20..92c7935 100644
+--- a/game/shared/portal/portal_playeranimstate.cpp
++++ b/game/shared/portal/portal_playeranimstate.cpp
+@@ -338,7 +338,7 @@ bool CPortalPlayerAnimState::ShouldLongFall( void ) const
+ 			 m_bBridgeRemovedFromUnder || 
+ 			 ( !pPortalPlayer->GetTractorBeam() && 
+ 			   pPortalPlayer->GetAirTime() > 2.0f && 
+-			   pPortalPlayer->GetAbsVelocity().AsVector2D().Length() < 450.0f ) );
++			   pPortalPlayer->GetAbsVelocity().AsVector2D().LengthSqr() < ( 450.0f * 450.0f ) ) );
+ }
+ 
+ 
+diff --git a/game/shared/portal/portal_util_shared.cpp b/game/shared/portal/portal_util_shared.cpp
+index 7544f61..ae8baa9 100644
+--- a/game/shared/portal/portal_util_shared.cpp
++++ b/game/shared/portal/portal_util_shared.cpp
+@@ -947,14 +947,16 @@ void UTIL_Portal_TraceRay( const CPortal_Base2D *pPortal, const Ray_t &ray, unsi
+ #endif
+ 
+ 		::partition->EnumerateElementsAlongRay( PartitionMask, queryRay, false, &enumerator );
++		const bool bShrinkRay = portal_trace_shrink_ray_each_query.GetBool();
++		IHandleEntity *pWinningCarvedHandle = NULL;
++		Ray_t winningCarvedRay;
+ 		for( counter = 0; counter != enumerator.m_iHandleCount; ++counter )
+ 		{
+ 			if( staticpropmgr->IsStaticProp( enumerator.m_pHandles[counter] ) )
+ 			{
+-				//if( bFilterStaticProps && !pTraceFilter->ShouldHitEntity( enumerator.m_pHandles[counter], fMask ) )
+ 				continue; //static props are handled separately, with clipped versions
+ 			}
+-            else if ( !pTraceFilter->ShouldHitEntity( enumerator.m_pHandles[counter], fMask ) )
++			else if ( !pTraceFilter->ShouldHitEntity( enumerator.m_pHandles[counter], fMask ) )
+ 			{
+ 				continue;
+ 			}
+@@ -971,20 +973,15 @@ void UTIL_Portal_TraceRay( const CPortal_Base2D *pPortal, const Ray_t &ray, unsi
+ 				s_TraceLogger.LogTrace( ENTITIES );
+ #endif
+ 			
+-				bool bIsCloser = (portal_trace_shrink_ray_each_query.GetBool() ) ? (TempTrace.DidHit()) : (TempTrace.fraction < pTrace->fraction);
++				bool bIsCloser = bShrinkRay ? (TempTrace.DidHit()) : (TempTrace.fraction < pTrace->fraction);
+ 				if( (TempTrace.startsolid && !pTrace->startsolid) || (queryRay.m_IsSwept && bIsCloser ) )
+ 				{
+-					//copy the trace data from the carved trace
++					// Copy carved hit and defer ClipRayToEntity surface lookup until we know this entity is the final closest hit.
+ 					*pTrace = TempTrace;
+-
+-					//then trace against the real thing for surface data.
+-					//TODO: There's got to be a way to store this off and look it up intelligently. But I can't seem to find surface info without a trace, making the results only valid for that trace.
+-					enginetrace->ClipRayToEntity( queryRay, fMask, enumerator.m_pHandles[counter], &TempTrace );
+-					pTrace->contents = TempTrace.contents;
+-					pTrace->surface = TempTrace.surface;
+-					pTrace->m_pEnt = TempTrace.m_pEnt;
++					pWinningCarvedHandle = enumerator.m_pHandles[counter];
++					winningCarvedRay = queryRay;
+ 					Assert( pTrace->startsolid || (pTrace->fraction == 1.0f) || (pTrace->plane.normal.LengthSqr() > 0.5f) );
+-					if ( portal_trace_shrink_ray_each_query.GetBool() )
++					if ( bShrinkRay )
+ 					{
+ 						queryRay.m_Delta *= pTrace->fraction;
+ 					}
+@@ -999,12 +996,13 @@ void UTIL_Portal_TraceRay( const CPortal_Base2D *pPortal, const Ray_t &ray, unsi
+ #if defined ( PORTAL_TRACE_LOGGING )
+ 				s_TraceLogger.LogTrace( ENTITIES );
+ #endif
+-				bool bIsCloser = (portal_trace_shrink_ray_each_query.GetBool() ) ? (TempTrace.DidHit()) : (TempTrace.fraction < pTrace->fraction);
++				bool bIsCloser = bShrinkRay ? (TempTrace.DidHit()) : (TempTrace.fraction < pTrace->fraction);
+ 				if( (TempTrace.startsolid && !pTrace->startsolid) || (queryRay.m_IsSwept && bIsCloser ) )
+ 				{
+ 					*pTrace = TempTrace;
++					pWinningCarvedHandle = NULL;
+ 					Assert( pTrace->startsolid || (pTrace->fraction == 1.0f) || (pTrace->plane.normal.LengthSqr() > 0.5f) );
+-					if ( portal_trace_shrink_ray_each_query.GetBool() )
++					if ( bShrinkRay )
+ 					{
+ 						queryRay.m_Delta *= pTrace->fraction;
+ 					}
+@@ -1014,6 +1012,13 @@ void UTIL_Portal_TraceRay( const CPortal_Base2D *pPortal, const Ray_t &ray, unsi
+ 				}
+ 			}			
+ 		}
++		if ( pWinningCarvedHandle != NULL )
++		{
++			enginetrace->ClipRayToEntity( winningCarvedRay, fMask, pWinningCarvedHandle, &TempTrace );
++			pTrace->contents = TempTrace.contents;
++			pTrace->surface = TempTrace.surface;
++			pTrace->m_pEnt = TempTrace.m_pEnt;
++		}
+ 	}
+ 
+ #if defined ( PORTAL_TRACE_LOGGING )
+@@ -3183,11 +3188,11 @@ void UTIL_Portal_TraceRay_PreTraceChanges( const CPortal_Base2D *pPortal, const
+ #endif
+ 
+ 		::partition->EnumerateElementsAlongRay( PartitionMask, ray, false, &enumerator );
++		IHandleEntity *pWinningCarvedHandle = NULL;
+ 		for( counter = 0; counter != enumerator.m_iHandleCount; ++counter )
+ 		{
+ 			if( staticpropmgr->IsStaticProp( enumerator.m_pHandles[counter] ) )
+ 			{
+-				//if( bFilterStaticProps && !pTraceFilter->ShouldHitEntity( enumerator.m_pHandles[counter], fMask ) )
+ 				continue; //static props are handled separately, with clipped versions
+ 			}
+ 			else if ( !pTraceFilter->ShouldHitEntity( enumerator.m_pHandles[counter], fMask ) )
+@@ -3195,7 +3200,7 @@ void UTIL_Portal_TraceRay_PreTraceChanges( const CPortal_Base2D *pPortal, const
+ 				continue;
+ 			}
+ 
+-			CBaseEntity *pEnumeratedEntity = EntityFromEntityHandle( enumerator.m_pHandles[counter] );;
++			CBaseEntity *pEnumeratedEntity = EntityFromEntityHandle( enumerator.m_pHandles[counter] );
+ 
+ 			//If we have a carved representation of this entity, trace against that instead of the real thing
+ 			CPhysCollide *pCarvedCollide = portalSimulator.IsEntityCarvedByPortal( pEnumeratedEntity ) ? portalSimulator.GetCollideForCarvedEntity( pEnumeratedEntity ) : NULL;
+@@ -3206,24 +3211,28 @@ void UTIL_Portal_TraceRay_PreTraceChanges( const CPortal_Base2D *pPortal, const
+ 
+ 				if( (TempTrace.fraction < pTrace->fraction)  )
+ 				{
+-					//copy the trace data from the carved trace
++					// Copy carved hit and defer ClipRayToEntity surface lookup until after the loop.
+ 					*pTrace = TempTrace;
+-
+-					//then trace against the real thing for surface data.
+-					//TODO: There's got to be a way to store this off and look it up intelligently. But I can't seem to find surface info without a trace, making the results only valid for that trace.
+-					enginetrace->ClipRayToEntity( ray, fMask, enumerator.m_pHandles[counter], &TempTrace );
+-					pTrace->contents = TempTrace.contents;
+-					pTrace->surface = TempTrace.surface;
+-					pTrace->m_pEnt = TempTrace.m_pEnt;
++					pWinningCarvedHandle = enumerator.m_pHandles[counter];
+ 				}
+ 			}
+ 			else
+ 			{
+ 				enginetrace->ClipRayToEntity( ray, fMask, enumerator.m_pHandles[counter], &TempTrace );
+ 				if( (TempTrace.fraction < pTrace->fraction)  )
++				{
+ 					*pTrace = TempTrace;
++					pWinningCarvedHandle = NULL;
++				}
+ 			}			
+ 		}
++		if ( pWinningCarvedHandle != NULL )
++		{
++			enginetrace->ClipRayToEntity( ray, fMask, pWinningCarvedHandle, &TempTrace );
++			pTrace->contents = TempTrace.contents;
++			pTrace->surface = TempTrace.surface;
++			pTrace->m_pEnt = TempTrace.m_pEnt;
++		}
+ 
+ 
+ 
+diff --git a/game/shared/portal2/portal_grabcontroller_shared.cpp b/game/shared/portal2/portal_grabcontroller_shared.cpp
+index 23f1c85..93527ca 100644
+--- a/game/shared/portal2/portal_grabcontroller_shared.cpp
++++ b/game/shared/portal2/portal_grabcontroller_shared.cpp
+@@ -1908,7 +1908,8 @@ bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError, bool bI
+ 					bHoldRayCrossesHeldPortal = false;
+ 				}
+ 
+-				if ( !bLookingAtHeldPortal && !bHoldRayCrossesHeldPortal && ( start - pPortal->GetAbsOrigin() ).Length() > distance - radius )
++				const float flPullDist = distance - radius;
++				if ( !bLookingAtHeldPortal && !bHoldRayCrossesHeldPortal && ( flPullDist < 0.0f || ( start - pPortal->GetAbsOrigin() ).LengthSqr() > flPullDist * flPullDist ) )
+ 				{
+ 					// Pull the object through the portal
+ 					Vector vPortalLinkedForward;
+diff --git a/game/shared/predictioncopy.cpp b/game/shared/predictioncopy.cpp
+index 4cb990a..662bb72 100644
+--- a/game/shared/predictioncopy.cpp
++++ b/game/shared/predictioncopy.cpp
+@@ -12,7 +12,7 @@
+ #include "igamesystem.h"
+ #ifndef _PS3
+ #ifdef WIN32
+-#include <typeinfo.h>
++#include <typeinfo>
+ #else
+ #include <typeinfo>
+ #endif
+diff --git a/game/shared/predictioncopy_helpers.cpp b/game/shared/predictioncopy_helpers.cpp
+index d3224ed..ab1ed8b 100644
+--- a/game/shared/predictioncopy_helpers.cpp
++++ b/game/shared/predictioncopy_helpers.cpp
+@@ -12,7 +12,7 @@
+ #include "igamesystem.h"
+ #ifndef _PS3
+ #ifdef WIN32
+-#include <typeinfo.h>
++#include <typeinfo>
+ #else
+ #include <typeinfo>
+ #endif
+diff --git a/game/shared/predictioncopy_test.cpp b/game/shared/predictioncopy_test.cpp
+index 1b1fb63..812a87e 100644
+--- a/game/shared/predictioncopy_test.cpp
++++ b/game/shared/predictioncopy_test.cpp
+@@ -12,7 +12,7 @@
+ #include "igamesystem.h"
+ #ifndef _PS3
+ #ifdef WIN32
+-#include <typeinfo.h>
++#include <typeinfo>
+ #else
+ #include <typeinfo>
+ #endif
+diff --git a/gcsdk/gcclient_sharedobjectcache.cpp b/gcsdk/gcclient_sharedobjectcache.cpp
+index e29ecdc..3ef48ee 100644
+--- a/gcsdk/gcclient_sharedobjectcache.cpp
++++ b/gcsdk/gcclient_sharedobjectcache.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "stdafx.h"
+ #include <time.h>
++#include <typeinfo>
+ #include "gcsdk/gcclient_sharedobjectcache.h"
+ #include "gcsdk_gcmessages.pb.h"
+ 
+@@ -378,9 +379,7 @@ bool CGCClientSharedObjectCache::BUpdateFromMsg( int nTypeID, const void *pvData
+ }
+ 
+ // DEBUG!!!
+-#ifdef _WIN32
+-#include <typeinfo.h>
+-#endif
++
+ //----------------------------------------------------------------------------
+ // Purpose: Adds a listener object to be notified of object changes in this 
+ //			cache. The shared object cache does not own this object and will
+diff --git a/gcsdk/job.cpp b/gcsdk/job.cpp
+index dce8859..4392607 100644
+--- a/gcsdk/job.cpp
++++ b/gcsdk/job.cpp
+@@ -9,7 +9,7 @@
+ #include "stdafx.h"
+ 
+ #ifdef WIN32
+-#include "typeinfo.h"
++#include <typeinfo>
+ #else
+ #include <typeinfo>
+ #endif
+diff --git a/gcsdk/steamextra/rtime.cpp b/gcsdk/steamextra/rtime.cpp
+index b8a54d0..60bed06 100644
+--- a/gcsdk/steamextra/rtime.cpp
++++ b/gcsdk/steamextra/rtime.cpp
+@@ -646,10 +646,22 @@ RTime32 CRTime::RTime32FromFmtString( const char *pchFmt, const char* pchValue )
+ 		// SO, instead we will MANUALLY convert this tm back to local time
+ 
+ 		// subtract timezone, which is in SECONDS. timezone is (UTC - local), so local = UTC - timezone
++		#if defined(_MSC_VER) && _MSC_VER >= 1900
++		long tz = 0;
++		_get_timezone( &tz );
++		tm.tm_sec -= tz;
++#else
+ 		tm.tm_sec -= timezone;
++#endif
+ 		// timezone does NOT account for DST, so if we are in DST, we need to ADD an hour. 
+ 		// This is because the value of timezone we subtracted was one hour TOO LARGE
++		#if defined(_MSC_VER) && _MSC_VER >= 1900
++		int dl = 0;
++		_get_daylight( &dl );
++		tm.tm_hour += dl ? 1 : 0;
++#else
+ 		tm.tm_hour += daylight ? 1 : 0;
++#endif
+ 
+ 	}
+ 
+diff --git a/launcher_main/launcher_main.rc b/launcher_main/launcher_main.rc
+index ed17dd7..6696443 100644
+--- a/launcher_main/launcher_main.rc
++++ b/launcher_main/launcher_main.rc
+@@ -7,7 +7,7 @@
+ //
+ // Generated from the TEXTINCLUDE 2 resource.
+ //
+-#include "afxres.h"
++#include <winres.h>
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ #undef APSTUDIO_READONLY_SYMBOLS
+@@ -43,7 +43,7 @@ END
+ 
+ 2 TEXTINCLUDE DISCARDABLE 
+ BEGIN
+-    "#include ""afxres.h""\r\n"
++    "#include "<winres.h>"\r\n"
+     "\0"
+ END
+ 
+diff --git a/matchmaking/mm_dlc.cpp b/matchmaking/mm_dlc.cpp
+index 0d52764..91e4cf3 100644
+--- a/matchmaking/mm_dlc.cpp
++++ b/matchmaking/mm_dlc.cpp
+@@ -262,12 +262,12 @@ void CDlcManager::Steam_OnDLCInstalled( DlcInstalled_t *pParam )
+ 
+ 	TitleDataFieldsDescription_t const *fields = g_pMatchFramework->GetMatchTitle()->DescribeTitleDataStorage();
+ 
+-	uint64 uiOldDlcMask = m_pDataInfo->GetUint64( "@info/installed" );
+ 	if ( !m_pDataInfo )
+ 	{
+ 		m_pDataInfo = new KeyValues( "DlcManager" );
+ 		m_pDataInfo->SetUint64( "@info/installed", 0 );
+ 	}
++	uint64 uiOldDlcMask = m_pDataInfo->GetUint64( "@info/installed" );
+ 	IPlayerLocal *pPlayerLocal = g_pMatchFramework->GetMatchSystem()->GetPlayerManager()->GetLocalPlayer( XBX_GetPrimaryUserId() );
+ 	for ( ; dlcs->m_uiLicenseMaskId; ++ dlcs )
+ 	{
+diff --git a/matchmaking/sys_session.cpp b/matchmaking/sys_session.cpp
+index 6cc6579..c783b0e 100644
+--- a/matchmaking/sys_session.cpp
++++ b/matchmaking/sys_session.cpp
+@@ -1225,7 +1225,7 @@ bool CSysSessionBase::FindAndRemovePlayerFromMembers( XUID xuid )
+ 				for ( j = 0; j < numOtherPlayers; ++ j )
+ 				{
+ 					KeyValues *pPlayer = pMachine->FindKey( CFmtStr( "player%d", j ) );
+-					xuidOtherPlayer = pPlayer->GetUint64( "xuid", 0ull );
++					xuidOtherPlayer = pPlayer ? pPlayer->GetUint64( "xuid", 0ull ) : 0ull;
+ 
+ 					KeyValues *kv = new KeyValues( "OnPlayerRemoved" );
+ 					kv->SetUint64( "xuid", xuidOtherPlayer );
+diff --git a/materialsystem/cmatrendercontext.cpp b/materialsystem/cmatrendercontext.cpp
+index aeb5eee..63c561b 100644
+--- a/materialsystem/cmatrendercontext.cpp
++++ b/materialsystem/cmatrendercontext.cpp
+@@ -2179,9 +2179,16 @@ int CMatRenderContext::CompareMaterialCombos( IMaterial *pMaterial1, IMaterial *
+ 		{
+ 			return pParams2[BASETEXTURE]->GetType() - pParams1[BASETEXTURE]->GetType();
+ 		}
+-		int dBaseTexture = Q_stricmp( pParams1[BASETEXTURE]->GetTextureValue()->GetName(), pParams2[BASETEXTURE]->GetTextureValue()->GetName() );
+-		if ( dBaseTexture )
+-			return dBaseTexture;
++		ITexture *pTex1 = pParams1[BASETEXTURE]->GetTextureValue();
++		ITexture *pTex2 = pParams2[BASETEXTURE]->GetTextureValue();
++		if ( pTex1 != pTex2 )
++		{
++			if ( !pTex1 || !pTex2 )
++				return pTex1 ? 1 : -1;
++			int dBaseTexture = Q_stricmp( pTex1->GetName(), pTex2->GetName() );
++			if ( dBaseTexture )
++				return dBaseTexture;
++		}
+ 	}
+ 
+ 	int dLightmap = lightMapID1 - lightMapID2;
+diff --git a/materialsystem/shaderapidx9/meshdx8.cpp b/materialsystem/shaderapidx9/meshdx8.cpp
+index 6839e80..5179165 100644
+--- a/materialsystem/shaderapidx9/meshdx8.cpp
++++ b/materialsystem/shaderapidx9/meshdx8.cpp
+@@ -3414,7 +3414,8 @@ static inline bool IsValidVertexFormat( VertexFormat_t meshFormat, IMaterial* pM
+ 	bool bCheckCompression = ( meshFormat & VERTEX_FORMAT_COMPRESSED ) &&
+ 		( ( materialFormat == VERTEX_FORMAT_INVALID ) || ( ( materialFormat & VERTEX_FORMAT_COMPRESSED ) == 0 ) );
+ 
+-	if ( !bCheckCompression && !IsPC() && !IsDebug() )
++	// Skip expensive per-draw-call vertex format validation in Release builds (matching console release behavior).
++	if ( !bCheckCompression && !IsDebug() )
+ 		return true;
+ 	return IsValidVertexFormat_Internal( meshFormat, pMaterial, materialFormat );
+ }
+diff --git a/materialsystem/shaderapidx9/shaderapidx8.cpp b/materialsystem/shaderapidx9/shaderapidx8.cpp
+index d747947..87ad973 100644
+--- a/materialsystem/shaderapidx9/shaderapidx8.cpp
++++ b/materialsystem/shaderapidx9/shaderapidx8.cpp
+@@ -1776,6 +1776,7 @@ private:
+ 
+ 	// Stores all textures
+ 	CUtlFixedLinkedList< Texture_t >	m_Textures;
++	CUtlVector< ShaderAPITextureHandle_t > m_FreeTextureHandles;
+ #ifdef _PS3
+ 	CUtlVector< ShaderAPITextureHandle_t > m_ArtificialTextureHandles;
+ 	struct DepthBufferCacheEntry_t
+@@ -1788,6 +1789,12 @@ private:
+ 
+ 	float			m_VertexShaderFogParams[2];
+ 	float			m_flFogMaxDensity;
++	bool			m_bPixelFogParamsValid;
++	float			m_flCachedFogStart;
++	float			m_flCachedFogEnd;
++	float			m_flCachedFogZ;
++	float			m_flCachedFogMaxDensity;
++	float			m_CachedPixelFogParams[4];
+ 
+ 	// Shadow state transition table
+ 	CTransitionTable m_TransitionTable;
+@@ -2030,6 +2037,7 @@ void PIXifyName( char *pDest, const char *pSrc )
+ //-----------------------------------------------------------------------------
+ CShaderAPIDx8::CShaderAPIDx8() :
+ 	m_Textures( 32 ),
++	m_bPixelFogParamsValid( false ),
+ 	m_CurrStack( -1 ),
+ 	m_ModifyTextureHandle( INVALID_SHADERAPI_TEXTURE_HANDLE ),
+ 	m_pRenderMesh( 0 ),
+@@ -8652,15 +8660,15 @@ void CShaderAPIDx8::CreateTextureHandles( ShaderAPITextureHandle_t *handles, int
+ 
+ 	MEM_ALLOC_CREDIT();
+ 
++	// O(1) texture handle reuse via free-list instead of O(N) scan over m_Textures.
+ 	int idxCreating = 0;
+-	ShaderAPITextureHandle_t hTexture;
+-	for ( hTexture = m_Textures.Head(); hTexture != m_Textures.InvalidIndex(); hTexture = m_Textures.Next( hTexture ) )
++	while ( idxCreating < count && m_FreeTextureHandles.Count() > 0 )
+ 	{
+-		if ( !( m_Textures[hTexture].m_Flags & Texture_t::IS_ALLOCATED ) )
++		ShaderAPITextureHandle_t hTexture = m_FreeTextureHandles.Tail();
++		m_FreeTextureHandles.RemoveMultipleFromTail( 1 );
++		if ( m_Textures.IsValidIndex( hTexture ) && !( m_Textures[hTexture].m_Flags & Texture_t::IS_ALLOCATED ) )
+ 		{
+ 			handles[ idxCreating ++ ] = hTexture;
+-			if ( idxCreating >= count )
+-				return;
+ 		}
+ 	}
+ 
+@@ -9033,9 +9041,9 @@ void CShaderAPIDx8::DeleteTexture( ShaderAPITextureHandle_t textureHandle )
+ 	// Delete it baby
+ 	DeleteD3DTexture( textureHandle );
+ 
+-	// Now remove the texture from the list
+-	// Mark as deallocated so that it can be reused.
++	// Mark as deallocated and push onto O(1) free-list for reuse.
+ 	GetTexture( textureHandle ).m_Flags = 0;
++	m_FreeTextureHandles.AddToTail( textureHandle );
+ }
+ 
+ 
+@@ -9129,6 +9137,7 @@ void CShaderAPIDx8::DeleteAllTextures()
+ {
+ 	ReleaseAllTextures();
+ 	m_Textures.Purge();
++	m_FreeTextureHandles.Purge();
+ }
+ 
+ bool CShaderAPIDx8::IsTexture( ShaderAPITextureHandle_t textureHandle )
+@@ -13519,43 +13528,42 @@ int CShaderAPIDx8::OcclusionQuery_GetNumPixelsRendered( ShaderAPIOcclusionQuery_
+ void CShaderAPIDx8::SetPixelShaderFogParams( int reg, ShaderFogMode_t fogMode )
+ {
+ 	m_DelayedShaderConstants.iPixelShaderFogParams = reg; //save it off in case the ShaderFogMode_t disables fog. We only find out later.
+-	float fogParams[4];
+ 
+ 	MaterialFogMode_t pixelFogMode = GetSceneFogMode();
+ 
+ 	if( (pixelFogMode != MATERIAL_FOG_NONE) && ( fogMode != SHADER_FOGMODE_DISABLED ) )
+ 	{
+-		float ooFogRange = 1.0f;
++		const float fStart = m_VertexShaderFogParams[0];
++		const float fEnd = m_VertexShaderFogParams[1];
++		const float fFogZ = m_DynamicState.m_FogZ;
++		const float fMaxDensity = m_flFogMaxDensity;
+ 
+-		float fStart = m_VertexShaderFogParams[0];
+-		float fEnd = m_VertexShaderFogParams[1];
+-
+-		// Check for divide by zero
+-		if ( fEnd != fStart )
++		// Cache derived pixel shader fog params so repeated passes skip the division & clamp.
++		if ( !m_bPixelFogParamsValid ||
++		     fStart != m_flCachedFogStart ||
++		     fEnd != m_flCachedFogEnd ||
++		     fFogZ != m_flCachedFogZ ||
++		     fMaxDensity != m_flCachedFogMaxDensity )
+ 		{
+-			ooFogRange = 1.0f / ( fEnd - fStart );
++			float ooFogRange = ( fEnd != fStart ) ? ( 1.0f / ( fEnd - fStart ) ) : 1.0f;
++			m_CachedPixelFogParams[0] = 1.0f - ooFogRange * fEnd;
++			m_CachedPixelFogParams[1] = fFogZ;
++			m_CachedPixelFogParams[2] = clamp( fMaxDensity, 0.0f, 1.0f );
++			m_CachedPixelFogParams[3] = ooFogRange;
++			m_flCachedFogStart = fStart;
++			m_flCachedFogEnd = fEnd;
++			m_flCachedFogZ = fFogZ;
++			m_flCachedFogMaxDensity = fMaxDensity;
++			m_bPixelFogParamsValid = true;
+ 		}
+ 
+-		// Fixed-function-blended per-vertex fog requires some inverted params since a fog factor of 0 means fully fogged and 1 means no fog.
+-		// We could implement shader fog the same way, but would require an extra subtract in the vertex and/or pixel shader, which we want to avoid.
+-		fogParams[0] = 1.0f - ooFogRange * fEnd; // -start / ( fogEnd - fogStart )
+-		fogParams[1] = m_DynamicState.m_FogZ; // water height
+-		fogParams[2] = clamp( m_flFogMaxDensity, 0.0f, 1.0f ); // Max fog density
+-		fogParams[3] = ooFogRange; // 1 / ( fogEnd - fogStart );
++		SetPixelShaderConstantInternal( reg, m_CachedPixelFogParams, 1 );
+ 	}
+ 	else
+ 	{
+-		// Fixed-function-blended per-vertex fog requires some inverted params since a fog factor of 0 means fully fogged and 1 means no fog.
+-		// We could implement shader fog the same way, but would require an extra subtract in the vertex and/or pixel shader, which we want to avoid.
+-		//emulating MATERIAL_FOG_NONE by setting the parameters so that CalcRangeFog() always returns 0. Gets rid of a dynamic combo across the ps2x set.
+-		fogParams[0] = 0.0f;
+-		fogParams[1] = -FLT_MAX;
+-		fogParams[2] = 0.0f;
+-		fogParams[3] = 0.0f;
++		static const float s_DisabledFogParams[4] = { 0.0f, -FLT_MAX, 0.0f, 0.0f };
++		SetPixelShaderConstantInternal( reg, s_DisabledFogParams, 1 );
+ 	}
+-
+-	// cFogEndOverFogRange, cFogOne, unused, cOOFogRange
+-	SetPixelShaderConstantInternal( reg, fogParams, 1 );
+ }
+ 
+ void CShaderAPIDx8::SetPixelShaderFogParams( int reg )
+diff --git a/materialsystem/shaderapidx9/shaderdevicebase.cpp b/materialsystem/shaderapidx9/shaderdevicebase.cpp
+index ff9f06e..d445032 100644
+--- a/materialsystem/shaderapidx9/shaderdevicebase.cpp
++++ b/materialsystem/shaderapidx9/shaderdevicebase.cpp
+@@ -638,8 +638,8 @@ bool CShaderDeviceMgrBase::GetRecommendedVideoConfig( int nAdapter, int nVendorI
+ 	configData.nVendorID = nVendorID;
+ 	configData.nDeviceID = nDeviceID;
+ 	configData.nSystemMemory = GetRam();
+-	int nTextureMemorySize = GetVidMemBytes( nAdapter );
+-	configData.nVideoMemory = nTextureMemorySize / ( 1024 * 1024 );
++	unsigned int nTextureMemorySize = static_cast<unsigned int>( GetVidMemBytes( nAdapter ) );
++	configData.nVideoMemory = static_cast<int>( nTextureMemorySize / ( 1024u * 1024u ) );
+ 	configData.bIsVideo = true;
+ 	configData.nDXLevel = g_pHardwareConfig->GetMaxDXSupportLevel();
+ 	GetDesktopResolution( &configData.nPhysicalScreenWidth, &configData.nPhysicalScreenHeight, nAdapter );
+@@ -692,8 +692,8 @@ bool CShaderDeviceMgrBase::GetRecommendedConfigurationInfo( int nAdapter, int nD
+ 	configData.nVendorID = nVendorID;
+ 	configData.nDeviceID = nDeviceID;
+ 	configData.nSystemMemory = GetRam();
+-	int nTextureMemorySize = GetVidMemBytes( nAdapter );
+-	configData.nVideoMemory = nTextureMemorySize / ( 1024 * 1024 );
++	unsigned int nTextureMemorySize = static_cast<unsigned int>( GetVidMemBytes( nAdapter ) );
++	configData.nVideoMemory = static_cast<int>( nTextureMemorySize / ( 1024u * 1024u ) );
+ 	configData.bIsVideo = false;
+ 	configData.nDXLevel = g_pHardwareConfig->GetMaxDXSupportLevel();
+ 	GetDesktopResolution( &configData.nPhysicalScreenWidth, &configData.nPhysicalScreenHeight, nAdapter );
+diff --git a/materialsystem/shadersystem.cpp b/materialsystem/shadersystem.cpp
+index 967d597..aabb245 100644
+--- a/materialsystem/shadersystem.cpp
++++ b/materialsystem/shadersystem.cpp
+@@ -1457,42 +1457,54 @@ void CShaderSystem::DrawElements( IShader *pShader, IMaterialVar **params,
+ 
+ 	int materialVarFlags = params[FLAGS]->GetIntValue();
+ 
+-	// FIXME: need one conditional that we calculate once a frame for debug or not with everything debug under that.
+-	if ( !IsOSXOpenGL() &&
+-		 ( ( g_config.bMeasureFillRate || g_config.bVisualizeFillRate ) &&
+-		 ( ( materialVarFlags & MATERIAL_VAR_USE_IN_FILLRATE_MODE ) == 0 ) ) )
+-	{
+-		DrawMeasureFillRate( pRenderState, mod, vertexCompression );
+-	}
+-	else if( ( g_config.bShowNormalMap || g_config.nShowMipLevels == 2 ) && 
+-		( IsFlag2Set( params, MATERIAL_VAR2_LIGHTING_BUMPED_LIGHTMAP ) ||
+-		  IsFlag2Set( params, MATERIAL_VAR2_DIFFUSE_BUMPMAPPED_MODEL ) ) )
+-	{
+-		DrawNormalMap( pShader, params, vertexCompression );
+-	}
++	// Fast-path: gate all debug/special render overrides behind a single branch.
++	bool bDebugOverride = g_config.bMeasureFillRate || g_config.bVisualizeFillRate || g_config.bShowNormalMap || ( g_config.nShowMipLevels == 2 ) || bRenderingPreTessPatchMesh;
+ #if defined(DEBUG_DEPTH)
+-	else if ( mat_debugdepth.GetInt() && ((materialVarFlags & MATERIAL_VAR_NO_DEBUG_OVERRIDE) == 0) )
++	bDebugOverride = bDebugOverride || ( mat_debugdepth.GetInt() != 0 );
++#endif
++	bool bHandledByDebug = false;
++	if ( bDebugOverride )
+ 	{
+-		int nIndex = 0;
+-		if ( IsFlagSet( params, MATERIAL_VAR_DECAL ) )
++		if ( !IsOSXOpenGL() &&
++			 ( ( g_config.bMeasureFillRate || g_config.bVisualizeFillRate ) &&
++			 ( ( materialVarFlags & MATERIAL_VAR_USE_IN_FILLRATE_MODE ) == 0 ) ) )
+ 		{
+-			nIndex |= 0x1;
++			DrawMeasureFillRate( pRenderState, mod, vertexCompression );
++			bHandledByDebug = true;
+ 		}
+-		IMaterialInternal *pDebugMaterial = m_pDebugMaterials[ MATERIAL_DEBUG_DEPTH + nIndex ];
+-		if ( !g_pShaderAPI->IsDepthWriteEnabled( pRenderState->m_Snapshots[mod].m_Snapshot[0] )	)
++		else if( ( g_config.bShowNormalMap || g_config.nShowMipLevels == 2 ) && 
++			( IsFlag2Set( params, MATERIAL_VAR2_LIGHTING_BUMPED_LIGHTMAP ) ||
++			  IsFlag2Set( params, MATERIAL_VAR2_DIFFUSE_BUMPMAPPED_MODEL ) ) )
+ 		{
+-			pDebugMaterial = m_pDebugMaterials[MATERIAL_DEBUG_WIREFRAME];
++			DrawNormalMap( pShader, params, vertexCompression );
++			bHandledByDebug = true;
+ 		}
++#if defined(DEBUG_DEPTH)
++		else if ( mat_debugdepth.GetInt() && ((materialVarFlags & MATERIAL_VAR_NO_DEBUG_OVERRIDE) == 0) )
++		{
++			int nIndex = 0;
++			if ( IsFlagSet( params, MATERIAL_VAR_DECAL ) )
++			{
++				nIndex |= 0x1;
++			}
++			IMaterialInternal *pDebugMaterial = m_pDebugMaterials[ MATERIAL_DEBUG_DEPTH + nIndex ];
++			if ( !g_pShaderAPI->IsDepthWriteEnabled( pRenderState->m_Snapshots[mod].m_Snapshot[0] )	)
++			{
++				pDebugMaterial = m_pDebugMaterials[MATERIAL_DEBUG_WIREFRAME];
++			}
+ 
+-		DrawUsingMaterial( pDebugMaterial, vertexCompression );
+-	}
++			DrawUsingMaterial( pDebugMaterial, vertexCompression );
++			bHandledByDebug = true;
++		}
+ #endif
+-	else if( bRenderingPreTessPatchMesh && !IsFlag2Set( params, MATERIAL_VAR2_SUPPORTS_TESSELLATION ) )
+-	{
+-		Warning( "Warning error: CShaderSystem::DrawElements: Mesh supports tessellation, but material does not.\n" );
+-		DrawUsingMaterial( g_pErrorMaterial, vertexCompression );
++		else if( bRenderingPreTessPatchMesh && !IsFlag2Set( params, MATERIAL_VAR2_SUPPORTS_TESSELLATION ) )
++		{
++			Warning( "Warning error: CShaderSystem::DrawElements: Mesh supports tessellation, but material does not.\n" );
++			DrawUsingMaterial( g_pErrorMaterial, vertexCompression );
++			bHandledByDebug = true;
++		}
+ 	}
+-	else
++	if ( !bHandledByDebug )
+ 	{
+ 		g_pShaderAPI->SetDefaultState();
+ 
+diff --git a/materialsystem/stdshaders/sfm_ambientocclusion.cpp b/materialsystem/stdshaders/sfm_ambientocclusion.cpp
+index 02c39dc..2d1ee10 100644
+--- a/materialsystem/stdshaders/sfm_ambientocclusion.cpp
++++ b/materialsystem/stdshaders/sfm_ambientocclusion.cpp
+@@ -117,6 +117,7 @@ BEGIN_VS_SHADER_FLAGS( sfm_ambientocclusion_shader, "Help for SFM ambient occlus
+ 					s_vSphereSamples[s].Init( vSample.x, vSample.y, vSample.z, 1 );
+ 				}
+ 
++				delete[] pvDirections;
+ 				s_bInited = true;
+ 			}
+ 
+diff --git a/particles/builtin_particle_render_ops.cpp b/particles/builtin_particle_render_ops.cpp
+index c3b2177..05e4039 100644
+--- a/particles/builtin_particle_render_ops.cpp
++++ b/particles/builtin_particle_render_ops.cpp
+@@ -2035,6 +2035,8 @@ bool C_OP_RenderSpritesTrail::RenderSpriteTrail( CMeshBuilder &meshBuilder,
+ 	vecDelta.y = vecPrevViewPos.y - vecViewPos.y;
+ 	vecDelta.z = vecPrevViewPos.z - vecViewPos.z;
+ 	float flMag = sqrtf( vecDelta.x * vecDelta.x + vecDelta.y * vecDelta.y + vecDelta.z * vecDelta.z );
++	if ( flMag <= FLT_EPSILON )
++		return false;
+ 	float flInvMag = 1.0f / flMag;
+ 	vecDelta.x *= flInvMag;
+ 	vecDelta.y *= flInvMag;
+@@ -2059,6 +2061,8 @@ bool C_OP_RenderSpritesTrail::RenderSpriteTrail( CMeshBuilder &meshBuilder,
+ 	CrossProduct( vDirToBeam, vecDelta, vTangentY );
+ 	// VectorNormalizeFast stores in sse registers, does math, and then writes out... causing LHS on the consoles
+ 	flMag = sqrtf( vTangentY.x * vTangentY.x + vTangentY.y * vTangentY.y + vTangentY.z * vTangentY.z );
++	if ( flMag <= FLT_EPSILON )
++		return false;
+ 	flInvMag = 1.0f / flMag;
+ 	vTangentY.x *= flInvMag;
+ 	vTangentY.y *= flInvMag;
+diff --git a/particles/particle_sort.cpp b/particles/particle_sort.cpp
+index 9b7f480..228dbfb 100644
+--- a/particles/particle_sort.cpp
++++ b/particles/particle_sort.cpp
+@@ -171,8 +171,7 @@ int CParticleCollection::GenerateSortedIndexList( ParticleRenderData_t *pOut, Ve
+ 	if ( bSorted )
+ 	{
+ 		// sort the output in place
+-		std::make_heap( pOut, pOut + nParticles, SortLessFunc );
+-		std::sort_heap( pOut, pOut + nParticles, SortLessFunc );
++		std::sort( pOut, pOut + nParticles, SortLessFunc );
+ 	}
+ 	return nParticles;
+ }
+@@ -194,8 +193,7 @@ int CParticleCollection::GenerateCulledSortedIndexList(
+ 	if ( bSorted )
+ 	{
+ 		// sort the output in place
+-		std::make_heap( pOut, pOut + nParticles, SortLessFunc );
+-		std::sort_heap( pOut, pOut + nParticles, SortLessFunc );
++		std::sort( pOut, pOut + nParticles, SortLessFunc );
+ 	}
+ #endif
+ 	return nParticles;
+@@ -483,8 +481,7 @@ int GenerateExtendedSortedIndexList( Vector vecCamera, Vector *pCameraFwd, CPart
+ 	if ( bSorted )
+ 	{
+ 		// sort the output in place
+-		std::make_heap( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
+-		std::sort_heap( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
++		std::sort( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
+ 	}
+ 	return nParticles;
+ }
+@@ -512,8 +509,7 @@ int GenerateExtendedSortedIndexListWithPerParticleGlow(
+ 	if ( bSorted )
+ 	{
+ 		// sort the output in place
+-		std::make_heap( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
+-		std::sort_heap( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
++		std::sort( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
+ 	}
+ 	return nParticles;
+ }
+@@ -541,8 +537,7 @@ int GenerateExtendedSortedIndexListWithNormals(
+ 	if ( bSorted )
+ 	{
+ 		// sort the output in place
+-		std::make_heap( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
+-		std::sort_heap( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
++		std::sort( pParticlePtrs, pParticlePtrs + nParticles, SortLessFuncExtended );
+ 	}
+ 	return nParticles;
+ }
+diff --git a/particles/particles.cpp b/particles/particles.cpp
+index 1eed1f9..3afe50e 100644
+--- a/particles/particles.cpp
++++ b/particles/particles.cpp
+@@ -4545,6 +4545,8 @@ void CParticleSystemMgr::BuildBatchList( int iRenderCache, IMatRenderContext *pR
+ 				{
+ 					pBatch->m_nVertCount += step.m_nVertCount;
+ 					pBatch->m_nIndexCount += i;
++					nRemainingVertices -= step.m_nVertCount;
++					nRemainingIndices -= i;
+ 					pBatch->m_BatchStep.AddToTail( step );
+ 					Assert( pBatch->m_nVertCount <= nMaxVertices && pBatch->m_nIndexCount <= nMaxIndices );
+ 				}
+@@ -4780,17 +4782,16 @@ void CParticleCollection::UpdateHitBoxInfo( int nControlPointNumber, const char
+ 	if ( hb.m_flLastUpdateTime == m_flCurTime )
+ 		return;												// up to date
+ 
+-	hb.m_flLastUpdateTime = m_flCurTime;
+-
+ 	// make sure space allocated
+ 	if ( ! hb.m_pHitBoxes )
+ 		hb.m_pHitBoxes = new ModelHitBoxInfo_t[ MAXSTUDIOBONES ];
+ 	if ( ! hb.m_pPrevBoxes )
+ 		hb.m_pPrevBoxes = new ModelHitBoxInfo_t[ MAXSTUDIOBONES ];
+ 
+-	// save current into prev
++	// save current into prev before updating m_flLastUpdateTime
+ 	hb.m_nNumPrevHitBoxes = hb.m_nNumHitBoxes;
+ 	hb.m_flPrevLastUpdateTime = hb.m_flLastUpdateTime;
++	hb.m_flLastUpdateTime = m_flCurTime;
+ 	V_swap( hb.m_pHitBoxes, hb.m_pPrevBoxes );
+ 
+ 	// issue hitbox query
+diff --git a/public/dt_recv.cpp b/public/dt_recv.cpp
+index 494d4b4..4436b49 100644
+--- a/public/dt_recv.cpp
++++ b/public/dt_recv.cpp
+@@ -372,6 +372,11 @@ RecvProp RecvPropDataTable(
+ 	ret.m_pVarName = pVarName;
+ 	ret.SetOffset( offset );
+ 	ret.m_RecvType = DPT_DataTable;
++	if ( varProxy == DataTableRecvProxy_StaticDataTable && offset == 0 )
++	{
++		// Match Steam Portal 2 engine.dll post-2021 RecvProp collapsible flag (bit 20 = 0x100000).
++		flags |= SPROP_COLLAPSIBLE | ( 1 << 20 );
++	}
+ 	ret.m_Flags = flags;
+ 	ret.SetDataTableProxyFn( varProxy );
+ 	ret.SetDataTable( pTable );
+diff --git a/public/icvar.h b/public/icvar.h
+index c5ae452..be3dd81 100644
+--- a/public/icvar.h
++++ b/public/icvar.h
+@@ -157,6 +157,8 @@ protected:
+ 	class ICVarIteratorInternal
+ 	{
+ 	public:
++		// Steam's post-2011 vstdlib.dll defines a virtual destructor at slot 0 of ICVarIteratorInternal.
++		virtual ~ICVarIteratorInternal() {}
+ 		virtual void		SetFirst( void ) RESTRICT = 0;
+ 		virtual void		Next( void ) RESTRICT = 0;
+ 		virtual	bool		IsValid( void ) RESTRICT = 0;
+diff --git a/public/tier0/memoverride.cpp b/public/tier0/memoverride.cpp
+index 30e905d..d59a4bd 100644
+--- a/public/tier0/memoverride.cpp
++++ b/public/tier0/memoverride.cpp
+@@ -421,7 +421,7 @@ inline void *ReallocUnattributed( void *pMem, size_t nSize )
+ // this magic only works under win32
+ // under linux this malloc() overrides the libc malloc() and so we
+ // end up in a recursion (as MemAlloc_Alloc() calls malloc)
+-#if _MSC_VER >= 1400
++#if _MSC_VER >= 1400 && _MSC_VER < 1900
+ #define ALLOC_CALL _CRTNOALIAS _CRTRESTRICT 
+ #define FREE_CALL _CRTNOALIAS 
+ #else
+@@ -479,24 +479,47 @@ void *_malloc_base( size_t nSize )
+ }
+ #endif
+ 
++#if _MSC_VER >= 1900
++void *_calloc_base( size_t nCount, size_t nSize )
++{
++	size_t nTotal = nCount * nSize;
++	void *pMem = AllocUnattributed( nTotal );
++	if ( pMem )
++		memset( pMem, 0, nTotal );
++	return pMem;
++}
++#else
+ void *_calloc_base( size_t nSize )
+ {
+ 	void *pMem = AllocUnattributed( nSize );
+ 	memset(pMem, 0, nSize);
+ 	return pMem;
+ }
++#endif
+ 
+ void *_realloc_base( void *pMem, size_t nSize )
+ {
+ 	return ReallocUnattributed( pMem, nSize );
+ }
+ 
++#if _MSC_VER >= 1900
++void *_recalloc_base( void *pMem, size_t nCount, size_t nSize )
++{
++	size_t nOldSize = pMem ? g_pMemAlloc->GetSize( pMem ) : 0;
++	size_t nNewSize = nCount * nSize;
++	void *pMemOut = ReallocUnattributed( pMem, nNewSize );
++	if ( pMemOut && nNewSize > nOldSize )
++		memset( static_cast<unsigned char *>( pMemOut ) + nOldSize, 0, nNewSize - nOldSize );
++	return pMemOut;
++}
++#else
+ void *_recalloc_base( void *pMem, size_t nSize )
+ {
+ 	void *pMemOut = ReallocUnattributed( pMem, nSize );
+ 	memset(pMemOut, 0, nSize);
+ 	return pMemOut;
+ }
++#endif
+ 
+ void _free_base( void *pMem )
+ {
+@@ -521,7 +544,11 @@ void * __cdecl _malloc_crt(size_t size)
+ 
+ void * __cdecl _calloc_crt(size_t count, size_t size)
+ {
++#if _MSC_VER >= 1900
++	return _calloc_base( count, size );
++#else
+ 	return _calloc_base( count * size );
++#endif
+ }
+ 
+ void * __cdecl _realloc_crt(void *ptr, size_t size)
+@@ -531,7 +558,11 @@ void * __cdecl _realloc_crt(void *ptr, size_t size)
+ 
+ void * __cdecl _recalloc_crt(void *ptr, size_t count, size_t size)
+ {
++#if _MSC_VER >= 1900
++	return _recalloc_base( ptr, count, size );
++#else
+ 	return _recalloc_base( ptr, size * count );
++#endif
+ }
+ 
+ ALLOC_CALL void * __cdecl _recalloc ( void * memblock, size_t count, size_t size )
+@@ -541,10 +572,17 @@ ALLOC_CALL void * __cdecl _recalloc ( void * memblock, size_t count, size_t size
+ 	return pMem;
+ }
+ 
++#if _MSC_VER >= 1900
++size_t __cdecl _msize_base( void *pMem ) noexcept
++{
++	return g_pMemAlloc->GetSize(pMem);
++}
++#else
+ size_t _msize_base( void *pMem )
+ {
+ 	return g_pMemAlloc->GetSize(pMem);
+ }
++#endif
+ 
+ size_t _msize( void *pMem )
+ {
+@@ -941,6 +979,7 @@ int _CrtSetDbgFlag( int nNewFlag )
+ 	return g_pMemAlloc->CrtSetDbgFlag( nNewFlag );
+ }
+ 
++#if _MSC_VER < 1900
+ // 64-bit port.
+ #define AFNAME(var) __p_ ## var
+ #define AFRET(var)  &var
+@@ -956,6 +995,7 @@ long* AFNAME(_crtBreakAlloc) (void)
+ {
+ 	return AFRET(_crtBreakAlloc);
+ }
++#endif
+ 
+ void __cdecl _CrtSetDbgBlockType( void *pMem, int nBlockUse )
+ {
+@@ -1505,6 +1545,7 @@ SIZE_T WINAPI XMemSize( PVOID pAddress, DWORD dwAllocAttributes )
+ }
+ #endif // _X360
+ 
++#if _MSC_VER < 1900
+ #define MAX_LANG_LEN        64  /* max language name length */
+ #define MAX_CTRY_LEN        64  /* max country name length */
+ #define MAX_MODIFIER_LEN    0   /* max modifier name length - n/a */
+@@ -1723,6 +1764,7 @@ namespace _NATIVE_STARTUP_NAMESPACE
+     };
+ }
+ #pragma warning(pop)
++#endif // _MSC_VER < 1900
+ 
+ #endif // _MSC_VER >= 1400
+ 
+diff --git a/public/tier0/threadtools.h b/public/tier0/threadtools.h
+index 5241f32..ada4cb6 100644
+--- a/public/tier0/threadtools.h
++++ b/public/tier0/threadtools.h
+@@ -115,7 +115,8 @@ extern bool gbCheckNotMultithreaded;
+ #if defined( _X360 ) || defined( _PS3 )
+ #define MAX_THREADS_SUPPORTED 16
+ #else
+-#define MAX_THREADS_SUPPORTED 32
++// Matches Steam's post-2011 tier0.dll AllocateThreadID limit (0x80 = 128).
++#define MAX_THREADS_SUPPORTED 128
+ #endif
+ 
+ 
+diff --git a/public/tier1/lerp_functions.h b/public/tier1/lerp_functions.h
+index e6b85c0..071752d 100644
+--- a/public/tier1/lerp_functions.h
++++ b/public/tier1/lerp_functions.h
+@@ -133,7 +133,7 @@ inline float LoopingLerp_Hermite( float /*current*/, float t, float p0, float p1
+ 			// see if we need to fix up p0
+ 			// important for vars that are decreasing from p0->p1->p2 where
+ 			// p1 is fixed up relative to p2, eg p0 = 0.2, p1 = 0.1, p2 = 0.9
+-			if ( abs( p1 - p0 ) > 0.5 )
++			if ( fabsf( p1 - p0 ) > 0.5f )
+ 			{
+ 				if ( p0 < p1 )
+ 					p0 += 1.0f;
+diff --git a/public/vphysics_interface.h b/public/vphysics_interface.h
+index c0ae16c..05c5a41 100644
+--- a/public/vphysics_interface.h
++++ b/public/vphysics_interface.h
+@@ -961,6 +961,9 @@ struct surfaceaudioparams_t
+ 	float			hardThreshold;	// surface hardness > this causes "hard" impacts, < this causes "soft" impacts
+ 	float			hardVelocityThreshold;	// collision velocity > this causes "hard" impacts, < this causes "soft" impacts
+ 									// NOTE: Hard impacts must meet both hardnessFactor AND velocity thresholds
++	float			highPitchOcclusion;		// Steam Portal 2 vphysics.dll ABI (+0x2C)
++	float			midPitchOcclusion;		// Steam Portal 2 vphysics.dll ABI (+0x30)
++	float			lowPitchOcclusion;		// Steam Portal 2 vphysics.dll ABI (+0x34)
+ };
+ 
+ struct surfacesoundnames_t
+@@ -1006,13 +1009,18 @@ struct surfacesoundhandles_t
+ struct surfacegameprops_t
+ {
+ // game movement data
+-	float			maxSpeedFactor;			// Modulates player max speed when walking on this surface
+-	float			jumpFactor;				// Indicates how much higher the player should jump when on the surface
++	float			maxSpeedFactor;			// Modulates player max speed when walking on this surface (+0x50)
++	float			jumpFactor;				// Indicates how much higher the player should jump when on the surface (+0x54)
++	float			flPenetrationModifier;	// Steam Portal 2 vphysics.dll ABI (+0x58)
++	float			flDamageModifier;		// Steam Portal 2 vphysics.dll ABI (+0x5C)
+ // Game-specific data
+-	unsigned short	material;
++	unsigned short	material;				// (+0x60)
+ 	// Indicates whether or not the player is on a ladder.
+-	unsigned char	climbable;
+-	unsigned char	pad;
++	unsigned char	climbable;				// (+0x62)
++	unsigned char	pad;					// (+0x63)
++	unsigned char	hideTargetId;			// Steam Portal 2 vphysics.dll ABI (+0x64)
++	unsigned char	pad2[3];
++	float			damageLossPercentPerPenetration; // Steam Portal 2 vphysics.dll ABI (+0x68)
+ };
+ 
+ //-----------------------------------------------------------------------------
+diff --git a/public/vscript/ivscript.h b/public/vscript/ivscript.h
+index dcd7caf..49ed11b 100644
+--- a/public/vscript/ivscript.h
++++ b/public/vscript/ivscript.h
+@@ -542,7 +542,7 @@ private:
+ #define BEGIN_SCRIPTDESC( className, baseClass, description )								BEGIN_SCRIPTDESC_NAMED( className, baseClass, #className, description )
+ #define BEGIN_SCRIPTDESC_ROOT( className, description )										BEGIN_SCRIPTDESC_ROOT_NAMED( className, #className, description )
+ 
+-#ifdef MSVC
++#if defined(MSVC) && _MSC_VER < 1900
+ 	#define DEFINE_SCRIPTDESC_FUNCTION( className, baseClass ) \
+ 		ScriptClassDesc_t * GetScriptDesc( className * )
+ #else
+diff --git a/soundsystem/snd_wave_mixer.cpp b/soundsystem/snd_wave_mixer.cpp
+index 8824af7..982df27 100644
+--- a/soundsystem/snd_wave_mixer.cpp
++++ b/soundsystem/snd_wave_mixer.cpp
+@@ -113,6 +113,7 @@ CAudioMixer *CreateWaveMixer( CWaveData *data, int format, int channels, int bit
+ 	{
+ 		return CreateADPCMMixer( data );
+ 	}
++	delete data;
+ 	return NULL;
+ }
+ 
+diff --git a/soundsystem/snd_wave_source.cpp b/soundsystem/snd_wave_source.cpp
+index 035264c..456657d 100644
+--- a/soundsystem/snd_wave_source.cpp
++++ b/soundsystem/snd_wave_source.cpp
+@@ -384,7 +384,8 @@ void CAudioSourceMemWave::ParseDataChunk( IterateRIFF &walk )
+ {
+ 	int size = walk.ChunkSize();
+ 	
+-	// create a buffer for the samples
++	// free any previous sample buffer before allocating a new one
++	delete[] m_pData;
+ 	m_pData = new char[size];
+ 
+ 	// load them into memory
+diff --git a/studiorender/r_studiodecal.cpp b/studiorender/r_studiodecal.cpp
+index 8cf247c..aec4c32 100644
+--- a/studiorender/r_studiodecal.cpp
++++ b/studiorender/r_studiodecal.cpp
+@@ -378,10 +378,10 @@ static int IntersectPlane( DecalClipState_t& state, int start, int end,
+ 
+ 	// Interpolate normal
+ 	Vector vNormal;
+-	// FIXME: this is a bug (it's using position data to compute interpolated normals!)... not seeing any obvious artifacts, though
+-	vNormal[0] = startVert.m_Position[0] * (1.0 - t) + endVert.m_Position[0] * t;
+-	vNormal[1] = startVert.m_Position[1] * (1.0 - t) + endVert.m_Position[1] * t;
+-	vNormal[2] = startVert.m_Position[2] * (1.0 - t) + endVert.m_Position[2] * t;
++	const float flInvT = 1.0f - t;
++	vNormal[0] = startVert.m_Normal[0] * flInvT + endVert.m_Normal[0] * t;
++	vNormal[1] = startVert.m_Normal[1] * flInvT + endVert.m_Normal[1] * t;
++	vNormal[2] = startVert.m_Normal[2] * flInvT + endVert.m_Normal[2] * t;
+ 	VectorNormalize( vNormal );
+ 	out.m_Normal = vNormal;
+ 
+diff --git a/studiorender/studiorendercontext.cpp b/studiorender/studiorendercontext.cpp
+index 3115ad1..e5d6bb9 100644
+--- a/studiorender/studiorendercontext.cpp
++++ b/studiorender/studiorendercontext.cpp
+@@ -639,7 +639,7 @@ template <VertexCompressionType_t T> bool CStudioRenderContext::R_AddVertexToMes
+ 
+ 		// Checking for a lousy tangent space and generating a tangentS that is non-degenerate.  This is a workaround for bad model data for L4D.  We really shouldn't export this lousy data from our model pipeline.  DON'T MERGE TO MAIN, OR AT LEAST ifdef OUT!!!
+ 		Vector4D vecTangentS = *vertData->TangentS( idx );
+-		bool bBadTangentSpace = ( CrossProduct( vert.m_vecNormal, vecTangentS.AsVector3D() ).Length() < 0.1f );
++		bool bBadTangentSpace = ( CrossProduct( vert.m_vecNormal, vecTangentS.AsVector3D() ).LengthSqr() < 0.01f );
+ 
+ 		if ( bBadTangentSpace )
+ 		{
+diff --git a/thirdparty/protobuf-2.3.0/src/google/protobuf/message.cc b/thirdparty/protobuf-2.3.0/src/google/protobuf/message.cc
+index f4659c8..4606cfd 100644
+--- a/thirdparty/protobuf-2.3.0/src/google/protobuf/message.cc
++++ b/thirdparty/protobuf-2.3.0/src/google/protobuf/message.cc
+@@ -32,6 +32,7 @@
+ //  Based on original Protocol Buffers design by
+ //  Sanjay Ghemawat, Jeff Dean, and others.
+ 
++#include <iostream>
+ #include <stack>
+ #include <google/protobuf/stubs/hash.h>
+ 
+diff --git a/thirdparty/protobuf-2.3.0/vsprojects/config.h b/thirdparty/protobuf-2.3.0/vsprojects/config.h
+index add98ac..0f5dc14 100644
+--- a/thirdparty/protobuf-2.3.0/vsprojects/config.h
++++ b/thirdparty/protobuf-2.3.0/vsprojects/config.h
+@@ -19,10 +19,12 @@
+ #define HASH_SET_H <hash_set>
+ 
+ /* define if the compiler has hash_map */
++#if _MSC_VER < 1900
+ #define HAVE_HASH_MAP 1
+ 
+ /* define if the compiler has hash_set */
+ #define HAVE_HASH_SET 1
++#endif
+ 
+ /* define if you want to use zlib.  See readme.txt for additional
+  * requirements. */
+diff --git a/tier1/bitbuf.cpp b/tier1/bitbuf.cpp
+index 1a28159..50c9f9c 100644
+--- a/tier1/bitbuf.cpp
++++ b/tier1/bitbuf.cpp
+@@ -418,7 +418,7 @@ void bf_write::WriteBitCoordMP( const float f, EBitCoordType coordType )
+ 	bool bLowPrecision = ( coordType == kCW_LowPrecision );  
+ 
+ 	int		signbit = (f <= -( bLowPrecision ? COORD_RESOLUTION_LOWPRECISION : COORD_RESOLUTION ));
+-	int		intval = (int)abs(f);
++	int		intval = (int)fabsf(f);
+ 	int		fractval = bLowPrecision ? 
+ 		( abs((int)(f*COORD_DENOMINATOR_LOWPRECISION)) & (COORD_DENOMINATOR_LOWPRECISION-1) ) :
+ 		( abs((int)(f*COORD_DENOMINATOR)) & (COORD_DENOMINATOR-1) );
+@@ -483,7 +483,7 @@ void bf_write::WriteBitCellCoord( const float f, int bits, EBitCoordType coordTy
+ 	bool bIntegral = ( coordType == kCW_Integral );
+ 	bool bLowPrecision = ( coordType == kCW_LowPrecision );  
+ 
+-	int		intval = (int)abs(f);
++	int		intval = (int)fabsf(f);
+ 	int		fractval = bLowPrecision ? 
+ 		( abs((int)(f*COORD_DENOMINATOR_LOWPRECISION)) & (COORD_DENOMINATOR_LOWPRECISION-1) ) :
+ 		( abs((int)(f*COORD_DENOMINATOR)) & (COORD_DENOMINATOR-1) );
+@@ -506,7 +506,7 @@ void bf_write::WriteBitCoord(const float f)
+ 	VPROF( "bf_write::WriteBitCoord" );
+ #endif
+ 	int		signbit = (f <= -COORD_RESOLUTION);
+-	int		intval = (int)abs(f);
++	int		intval = (int)fabsf(f);
+ 	int		fractval = abs((int)(f*COORD_DENOMINATOR)) & (COORD_DENOMINATOR-1);
+ 
+ 
+diff --git a/tier1/keyvalues.cpp b/tier1/keyvalues.cpp
+index a58d075..4402467 100644
+--- a/tier1/keyvalues.cpp
++++ b/tier1/keyvalues.cpp
+@@ -2398,15 +2398,15 @@ void KeyValues::RecursiveLoadFromBuffer( char const *resourceName, CUtlBuffer &b
+ 			int ival = strtol( value, &pIEnd, 10 );
+ 			float fval = (float)strtod( value, &pFEnd );
+ 			bool bOverflow = ( ival == LONG_MAX || ival == LONG_MIN ) && errno == ERANGE;
+-#ifdef POSIX
+-			// strtod supports hex representation in strings under posix but we DON'T
+-			// want that support in keyvalues, so undo it here if needed
+-			if ( len > 1 &&  tolower(value[1]) == 'x' )
++			// strtod supports C99 hex floating-point literals under POSIX and modern UCRT (MSVC >= 1900),
++			// but KeyValues must keep "0x..." hex strings (e.g. GPU vendor/device IDs in moddefaults.txt &
++			// dxsupport.cfg) as TYPE_STRING rather than converting them into floats.
++			if ( ( len > 1 && value[0] == '0' && ( value[1] == 'x' || value[1] == 'X' ) ) ||
++			     ( len > 2 && ( value[0] == '-' || value[0] == '+' ) && value[1] == '0' && ( value[2] == 'x' || value[2] == 'X' ) ) )
+ 			{
+ 				fval = 0.0f;
+ 				pFEnd = (char *)value;
+ 			}
+-#endif
+ 				
+ 			if ( *value == 0 )
+ 			{
+diff --git a/tier1/newbitbuf.cpp b/tier1/newbitbuf.cpp
+index e61c34f..8ed724d 100644
+--- a/tier1/newbitbuf.cpp
++++ b/tier1/newbitbuf.cpp
+@@ -159,7 +159,7 @@ void CBitWrite::WriteBytes( const void *pBuf, int nBytes )
+ void CBitWrite::WriteBitCoord (const float f)
+ {
+ 	int		signbit = (f <= -COORD_RESOLUTION);
+-	int		intval = (int)abs(f);
++	int		intval = (int)fabsf(f);
+ 	int		fractval = abs((int)(f*COORD_DENOMINATOR)) & (COORD_DENOMINATOR-1);
+ 
+ 
+@@ -194,7 +194,7 @@ void CBitWrite::WriteBitCoordMP (const float f, EBitCoordType coordType )
+ 	bool bLowPrecision = ( coordType == kCW_LowPrecision );  
+ 
+ 	int		signbit = (f <= -( bLowPrecision ? COORD_RESOLUTION_LOWPRECISION : COORD_RESOLUTION ));
+-	int		intval = (int)abs(f);
++	int		intval = (int)fabsf(f);
+ 	int		fractval = bLowPrecision ? 
+ 		( abs((int)(f*COORD_DENOMINATOR_LOWPRECISION)) & (COORD_DENOMINATOR_LOWPRECISION-1) ) :
+ 		( abs((int)(f*COORD_DENOMINATOR)) & (COORD_DENOMINATOR-1) );
+@@ -256,7 +256,7 @@ void CBitWrite::WriteBitCellCoord( const float f, int bits, EBitCoordType coordT
+ 	bool bIntegral = ( coordType == kCW_Integral );
+ 	bool bLowPrecision = ( coordType == kCW_LowPrecision );  
+ 
+-	int		intval = (int)abs(f);
++	int		intval = (int)fabsf(f);
+ 	int		fractval = bLowPrecision ? 
+ 		( abs((int)(f*COORD_DENOMINATOR_LOWPRECISION)) & (COORD_DENOMINATOR_LOWPRECISION-1) ) :
+ 		( abs((int)(f*COORD_DENOMINATOR)) & (COORD_DENOMINATOR-1) );
+diff --git a/videocfg/videocfg.cpp b/videocfg/videocfg.cpp
+index efe3ff9..52a3fb3 100644
+--- a/videocfg/videocfg.cpp
++++ b/videocfg/videocfg.cpp
+@@ -327,8 +327,11 @@ bool AddVideoCardKeys( KeyValues *pModKeys, int nVendorID, int nDeviceID, KeyVal
+ 		{
+ 			if ( !bUnknownDevice )
+ 			{
+-				CopySettingKeysUsingVideoWhitelist( pModKey, pVideoConfigKeys );
+-				bFoundDevice = true;
++				if ( nVendorID == iVender )
++				{
++					CopySettingKeysUsingVideoWhitelist( pModKey, pVideoConfigKeys );
++					bFoundDevice = true;
++				}
+ 			}
+ 			// It's a "makemelast" node - don't apply this node's keys unless the node's vendor ID matches.
+ 			else if ( nVendorID == iVender )
+@@ -492,11 +495,21 @@ bool CreateDefaultVideoKeyValues( VidMatConfigData_t &configData )
+ 	// Set the default resolution based on the aspect ratio mode 
+ 	int nWidth = configData.pConfigKeys->GetInt( "setting.defaultres" );
+ 	int nHeight = configData.pConfigKeys->GetInt( "setting.defaultresheight" );
++	if ( nWidth <= 0 || nHeight <= 0 )
++	{
++		nWidth = configData.nPhysicalScreenWidth;
++		nHeight = configData.nPhysicalScreenHeight;
++	}
+ 	if ( GetNearestFullscreenResolution( nWidth, nHeight, configData ) )
+ 	{
+ 		configData.pConfigKeys->SetInt( "setting.defaultres", nWidth );
+ 		configData.pConfigKeys->SetInt( "setting.defaultresheight", nHeight );
+ 	}
++	else if ( nWidth > 0 && nHeight > 0 )
++	{
++		configData.pConfigKeys->SetInt( "setting.defaultres", nWidth );
++		configData.pConfigKeys->SetInt( "setting.defaultresheight", nHeight );
++	}
+ 
+ 	return true;
+ }
+diff --git a/vscript/languages/squirrel/vsquirrel/vsquirrel.cpp b/vscript/languages/squirrel/vsquirrel/vsquirrel.cpp
+index 96d29dc..da00a42 100644
+--- a/vscript/languages/squirrel/vsquirrel/vsquirrel.cpp
++++ b/vscript/languages/squirrel/vsquirrel/vsquirrel.cpp
+@@ -145,17 +145,56 @@ static const char *SQTypeToString( SQObjectType sqType )
+ //-------------------------------------------------------------------------
+ // Vector
+ //-------------------------------------------------------------------------
++#include "tier1/mempool.h"
+ #define TYPETAG_VECTOR ((SQUserPointer)1)
++
++// Fixed-size pools for Squirrel-owned Vector and HSQOBJECT allocations to avoid general-heap churn.
++static CUtlMemoryPool g_SquirrelVectorPool( sizeof( Vector ), 256, CUtlMemoryPool::GROW_FAST, "SquirrelVectorPool" );
++static CUtlMemoryPool g_SquirrelHSQObjectPool( sizeof( HSQOBJECT ), 512, CUtlMemoryPool::GROW_FAST, "SquirrelHSQObjectPool" );
++
++static inline Vector *AllocSquirrelVector()
++{
++	Vector *p = static_cast<Vector *>( g_SquirrelVectorPool.Alloc( sizeof( Vector ) ) );
++	return ::new ( p ) Vector();
++}
++
++static inline Vector *AllocSquirrelVector( const Vector &v )
++{
++	Vector *p = static_cast<Vector *>( g_SquirrelVectorPool.Alloc( sizeof( Vector ) ) );
++	return ::new ( p ) Vector( v );
++}
++
++static inline void FreeSquirrelVector( Vector *p )
++{
++	if ( p )
++	{
++		g_SquirrelVectorPool.Free( p );
++	}
++}
++
++static inline HSQOBJECT *AllocHSQObject()
++{
++	return static_cast<HSQOBJECT *>( g_SquirrelHSQObjectPool.Alloc( sizeof( HSQOBJECT ) ) );
++}
++
++static inline void FreeHSQObject( HSQOBJECT *p )
++{
++	if ( p )
++	{
++		g_SquirrelHSQObjectPool.Free( p );
++	}
++}
++
+ SQInteger VectorRelease( SQUserPointer p, SQInteger size )
+ {
+-	delete (Vector *)p;
++	FreeSquirrelVector( (Vector *)p );
+ 	return 0;
+ }
+ 
+ SQInteger VectorConstruct( HSQUIRRELVM hVM )
+ {
+ 	StackHandler sa(hVM);
+-	Vector *pVector = new Vector;
++	Vector *pVector = AllocSquirrelVector();
+ 
+ 	int i;
+ 	for ( i = 0; i < 3 && i < sa.GetParamCount() - 1; i++ )
+@@ -289,7 +328,7 @@ SQInteger VectorAdd( HSQUIRRELVM hVM )
+ 		return SQ_ERROR;
+ 	}
+ 
+-	Vector *pResult = new Vector;
++	Vector *pResult = AllocSquirrelVector();
+ 
+ 	*pResult = *pVectorSrc + *pVectorAdd;
+ 
+@@ -314,7 +353,7 @@ SQInteger VectorSubtract( HSQUIRRELVM hVM )
+ 		return SQ_ERROR;
+ 	}
+ 
+-	Vector *pResult = new Vector;
++	Vector *pResult = AllocSquirrelVector();
+ 
+ 	*pResult = *pVectorSrc - *pVectorAdd;
+ 
+@@ -339,7 +378,7 @@ SQInteger VectorScale( HSQUIRRELVM hVM )
+ 	}
+ 
+ 	float scale = sa.GetFloat( 2 );
+-	Vector *pResult = new Vector;
++	Vector *pResult = AllocSquirrelVector();
+ 
+ 	*pResult = *pVectorSrc * scale;
+ 
+@@ -432,7 +471,7 @@ SQInteger VectorCross( HSQUIRRELVM hVM )
+ 		return SQ_ERROR;
+ 	}
+ 
+-	Vector *pResult = new Vector;
++	Vector *pResult = AllocSquirrelVector();
+ 
+ 	*pResult = (*pVectorSrc).Cross( *pVectorAdd );
+ 
+@@ -754,7 +793,7 @@ public:
+ 
+ 		if(SQ_SUCCEEDED(sq_compilebuffer(m_hVM,pszScript,(int)V_strlen(pszScript)*sizeof(SQChar),(pszId) ? pszId : "unnamed",1))) 
+ 		{
+-			HSQOBJECT *pRet = new HSQOBJECT;
++			HSQOBJECT *pRet = AllocHSQObject();
+ 			sq_getstackobj(m_hVM,-1,pRet);
+ 			sq_addref(m_hVM, pRet);
+ 			sq_pop(m_hVM,1);
+@@ -820,7 +859,7 @@ public:
+ 		}
+ 
+ 		sq_addref(m_hVM, &result);
+-		HSQOBJECT *pRet = new HSQOBJECT;
++		HSQOBJECT *pRet = AllocHSQObject();
+ 		*pRet = result;
+ 		return (HSCRIPT)pRet;
+ 	}
+@@ -880,7 +919,7 @@ public:
+ 		{
+ 			if ( sq_isclosure(result) )
+ 			{
+-				HSQOBJECT *pResult = new HSQOBJECT;
++				HSQOBJECT *pResult = AllocHSQObject();
+ 				*pResult = result;
+ 				return (HSCRIPT)pResult;
+ 			}
+@@ -1111,7 +1150,7 @@ public:
+ 		sq_addref( m_hVM, &hObject );
+ 		sq_pop( m_hVM, 1 );
+ 
+-		HSQOBJECT *pResult = new HSQOBJECT;
++		HSQOBJECT *pResult = AllocHSQObject();
+ 		*pResult = hObject;
+ 		return (HSCRIPT)pResult;
+ 	}
+@@ -1423,7 +1462,7 @@ public:
+ 		if ( value.m_type == FIELD_HSCRIPT )
+ 		{
+ 			sq_release( m_hVM, (HSQOBJECT *)value.m_hScript );
+-			delete ((HSQOBJECT *)value.m_hScript);
++			FreeHSQObject( (HSQOBJECT *)value.m_hScript );
+ 		}
+ 		else
+ 		{
+@@ -1811,7 +1850,7 @@ private:
+ 						}
+ 						else
+ 						{
+-							HSQOBJECT *pObject = new HSQOBJECT;
++							HSQOBJECT *pObject = AllocHSQObject();
+ 							*pObject = object;
+ 							params[i] = (HSCRIPT)pObject;
+ 							params[i].m_flags |= SV_FREE;
+@@ -1878,9 +1917,12 @@ private:
+ 			case FIELD_CSTRING:		sa.Return( (const char *)returnValue ); break;
+ 			case FIELD_VECTOR:		
+ 				{
++					// Copy caller-heap Vector into our pool so VectorRelease always frees pool-owned memory.
++					Vector *pPooled = AllocSquirrelVector( *returnValue.m_pVector );
++					delete returnValue.m_pVector;
+ 					sq_pushobject( hVM, ((CSquirrelVM *)hVM->_sharedstate->m_pOwnerData)->m_hClassVector );
+ 					sq_createinstance( hVM, -1 );
+-					sq_setinstanceup( hVM, -1, (SQUserPointer)returnValue.m_pVector );
++					sq_setinstanceup( hVM, -1, (SQUserPointer)pPooled );
+ 					sq_setreleasehook( hVM, -1, &VectorRelease );
+ 					sq_remove( hVM, -2 );
+ 					break;
+@@ -1908,6 +1950,12 @@ private:
+ 		{
+ 			for ( i = 0; i < params.Count(); i++ )
+ 			{
++				if ( ( params[i].m_flags & SV_FREE ) && params[i].m_type == FIELD_HSCRIPT )
++				{
++					FreeHSQObject( (HSQOBJECT *)params[i].m_hScript );
++					params[i].m_flags &= ~SV_FREE;
++					params[i].m_hScript = NULL;
++				}
+ 				params[i].Free();
+ 			}
+ 		}
+@@ -2141,7 +2189,7 @@ private:
+ 		{
+ 			HSQOBJECT *pScript = (HSQOBJECT *)hScript;
+ 			sq_release( m_hVM, pScript );
+-			delete pScript;
++			FreeHSQObject( pScript );
+ 		}
+ 	}
+ 
+@@ -2166,7 +2214,7 @@ private:
+ 				}
+ 				else
+ 				{
+-					sq_setinstanceup( m_hVM, -1, (SQUserPointer)new Vector( *value.m_pVector ) );
++					sq_setinstanceup( m_hVM, -1, (SQUserPointer)AllocSquirrelVector( *value.m_pVector ) );
+ 					sq_setreleasehook( m_hVM, -1, &VectorRelease );
+ 				}
+ 				sq_remove( m_hVM, -2 );
+@@ -2217,7 +2265,7 @@ private:
+ 		default:
+ 			{
+ 				pReturn->m_type = FIELD_HSCRIPT;
+-				HSQOBJECT *pObject = new HSQOBJECT;
++				HSQOBJECT *pObject = AllocHSQObject();
+ 				*pObject = object;
+ 				pReturn->m_hScript = (HSCRIPT)pObject;
+ 			}
+@@ -2987,7 +3035,7 @@ private:
+ 			{
+ 				if ( pInstance->_class->_typetag == TYPETAG_VECTOR )
+ 				{
+-					Vector *pValue = new Vector;
++					Vector *pValue = AllocSquirrelVector();
+ 					pValue->x = m_pBuffer->GetFloat();
+ 					pValue->y = m_pBuffer->GetFloat();
+ 					pValue->z = m_pBuffer->GetFloat();
+@@ -3005,7 +3053,7 @@ private:
+ 						char *pszName = pContext->name._unVal.pString->_val;
+ 						if ( pContext->pClassDesc->pHelper )
+ 						{
+-							HSQOBJECT *pInstanceHandle = new HSQOBJECT;
++							HSQOBJECT *pInstanceHandle = AllocHSQObject();
+ 							pInstanceHandle->_type = OT_INSTANCE;
+ 							pInstanceHandle->_unVal.pInstance = pInstance;
+ 							pContext->pInstance = pContext->pClassDesc->pHelper->BindOnRead( (HSCRIPT)pInstanceHandle, pOldInstance, pszName );
+@@ -3019,7 +3067,7 @@ private:
+ 							}
+ 							else
+ 							{
+-								delete pInstanceHandle;
++								FreeHSQObject( pInstanceHandle );
+ 							}
+ 						}
+ 
+@@ -3554,7 +3602,7 @@ int main( int argc, const char **argv)
+ 			scope.Term();
+ 			scope.Init( "TestScope" );
+ 		}
+-		delete pBuf;
++		delete[] pBuf;
+ 	} while ( key != 'q' );
+ 
+ 	scope.Term();
